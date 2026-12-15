@@ -249,29 +249,66 @@ h1 {
   overflow: visible;
 }
 
-.path polyline {
-  fill: none;
+.path line {
   stroke: var(--line);
-  stroke-width: 0.11;
+  stroke-width: 0.1;
   stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-opacity: 0.6;
-  stroke-dasharray: 1;
-  animation: draw 0.5s ease-out both;
+  animation: fade-in 0.2s ease-out both;
 }
 
-.path circle {
+.path marker path {
   fill: var(--line);
-  fill-opacity: 0.75;
 }
 
-@keyframes draw {
+@keyframes fade-in {
   from {
-    stroke-dashoffset: 1;
+    opacity: 0;
   }
-  to {
-    stroke-dashoffset: 0;
+}
+
+/* Step numbers on the path: large and high-contrast, readable from a few feet away. */
+.step {
+  position: absolute;
+  z-index: 3;
+  top: 1px;
+  left: 1px;
+  display: grid;
+  place-items: center;
+  width: 42%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--line);
+  color: #fff;
+  font-size: clamp(0.85rem, 4.2vw, 1.35rem);
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--tile), 0 2px 6px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+  animation: fade-in 0.2s ease-out both;
+}
+
+.step.first {
+  background: var(--start-edge);
+}
+
+/* The start tile pulses so it is easy to find at a glance. */
+.glow.start {
+  animation:
+    light-up 0.28s ease-out both,
+    start-pulse 1.4s ease-in-out 0.3s infinite;
+}
+
+@keyframes start-pulse {
+  50% {
+    box-shadow: 0 0 0 5px rgba(127, 209, 160, 0.65), 0 0 22px 6px rgba(127, 209, 160, 0.55);
   }
+}
+
+/* Read-only tiles (Play mode). */
+.tile.static {
+  display: grid;
+  place-items: center;
+  cursor: inherit;
 }
 
 /* Manual entry */
@@ -351,9 +388,9 @@ h1 {
 
 .word {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  padding: 10px 12px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 12px;
   border-radius: 12px;
   cursor: pointer;
   user-select: none;
@@ -369,8 +406,46 @@ h1 {
 }
 
 .word-text {
+  flex: 1;
   font-weight: 800;
   letter-spacing: 0.06em;
+}
+
+.word-time {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.55;
+}
+
+.word.used .word-text {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.reject {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.9rem;
+  opacity: 0.45;
+  cursor: pointer;
+}
+
+.reject:hover,
+.reject:focus-visible {
+  background: rgba(240, 138, 108, 0.25);
+  opacity: 1;
+}
+
+.words:focus {
+  outline: none;
+}
+
+.words:focus-visible {
+  box-shadow: 0 0 0 2px var(--start);
 }
 
 .word-points {
@@ -390,7 +465,9 @@ h1 {
 
 @media (prefers-reduced-motion: reduce) {
   .glow,
-  .path polyline {
+  .glow.start,
+  .path line,
+  .step {
     animation: none;
   }
 }
@@ -549,4 +626,172 @@ h1 {
 .camera-shutter:disabled {
   opacity: 0.6;
   cursor: progress;
+}
+
+/* Ranking toggle and Play button */
+.results-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.results-bar .summary {
+  flex-basis: 100%;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.segmented button {
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 800;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.segmented button.on {
+  background: var(--tile);
+  color: var(--tile-text);
+}
+
+.play-start {
+  margin-left: auto;
+}
+
+/* Play mode: one word at a time, big enough to read at a glance. */
+.app.play {
+  gap: 14px;
+  min-height: 100dvh;
+}
+
+.play-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.play-score {
+  flex: 1;
+  color: var(--muted);
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+.play-score strong {
+  color: var(--text);
+  font-size: 1.15rem;
+}
+
+.play-bar {
+  height: 6px;
+  margin-top: 4px;
+  border-radius: 3px;
+  background: var(--panel-strong);
+  overflow: hidden;
+}
+
+.play-bar div {
+  height: 100%;
+  background: var(--start);
+  transition: width 0.2s;
+}
+
+.play-left {
+  color: var(--muted);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.play-word {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.play-letters {
+  font-size: clamp(2.6rem, 14vw, 4.6rem);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+}
+
+.play-letters.long {
+  font-size: clamp(2rem, 10vw, 3.6rem);
+}
+
+.play-meta {
+  color: var(--muted);
+  font-size: 1rem;
+}
+
+.play-board {
+  cursor: pointer;
+}
+
+.play-board .tile {
+  font-size: clamp(1.8rem, 10vw, 3rem);
+}
+
+.play-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.play-controls .button {
+  flex: 1;
+  padding: 14px 10px;
+  font-size: 1rem;
+}
+
+.play-controls .button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.play-reject {
+  color: var(--warn) !important;
+}
+
+.play-keys {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.play-done {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px 16px;
+  border-radius: 20px;
+  background: var(--panel);
+  text-align: center;
+  font-size: 1.1rem;
+}
+
+.play-done p {
+  margin: 0;
+}
+
+@media (hover: none) {
+  .play-keys {
+    display: none;
+  }
 }

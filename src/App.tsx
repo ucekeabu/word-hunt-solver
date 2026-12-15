@@ -3,6 +3,7 @@ import { backspace, fillFrom, typeLetter } from './board'
 import { cameraSupported } from './camera/support'
 import { Camera } from './components/Camera'
 import { Grid, SIZE } from './components/Grid'
+import { PlayMode } from './components/PlayMode'
 import type { TileReview } from './components/Grid'
 import { Upload } from './components/Upload'
 import { WordList } from './components/WordList'
@@ -10,9 +11,11 @@ import type { Board } from './ocr/detectBoard'
 import type { BoardReading, OcrOptions } from './ocr'
 import { TemplateStore } from './ocr/templates'
 import type { KeyValueStore } from './ocr/templates'
+import { RejectedWords } from './rejected'
 import { createSolver } from './solver/client'
 import type { SolverClient } from './solver/client'
-import { summarize } from './solver/solve'
+import { rankWords } from './solver/rank'
+import type { RankMode } from './solver/rank'
 import type { FoundWord } from './solver/solve'
 
 const CELLS = SIZE * SIZE
@@ -35,6 +38,11 @@ function storage(): KeyValueStore | null {
 
 /** Letters learned from the user's corrections, shared by every read. */
 const templates = new TemplateStore(storage())
+/** Words the game didn't accept; hidden on every board. */
+const rejected = new RejectedWords(storage())
+
+const RANK_KEY = 'whs.rank'
+const initialRank = (): RankMode => (storage()?.getItem(RANK_KEY) === 'big' ? 'big' : 'fast')
 
 /** The last OCR read, so a tile the user fixes can be learned from. */
 interface OcrSession {
@@ -81,11 +89,35 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [camera, setCamera] = useState(false)
   const [learned, setLearned] = useState(templates.count)
+  const [rank, setRankState] = useState<RankMode>(initialRank)
+  const [rejectedWords, setRejectedWords] = useState<string[]>(() => rejected.list())
+  const rejectedCount = rejectedWords.length
+  // Words played on the current board, in order (Play mode). Reset when the board changes.
+  const [played, setPlayed] = useState<{ board: string; words: string[] }>({ board: '', words: [] })
+  const [play, setPlay] = useState(false)
   const solveId = useRef(0)
   const ocrAbort = useRef<AbortController | null>(null)
   const session = useRef<OcrSession | null>(null)
   const boardKey = letters.join(',')
   const words = result && result.board === boardKey ? result.words : null
+
+  // Ranked, without words the game rejected before.
+  const visible = useMemo(() => {
+    if (!words) return null
+    const hidden = new Set(rejectedWords)
+    return rankWords(
+      words.filter((w) => !hidden.has(w.word)),
+      rank,
+    )
+  }, [words, rank, rejectedWords])
+  const usedWords = useMemo(() => (played.board === boardKey ? played.words : []), [played, boardKey])
+  const used = useMemo(() => new Set(usedWords), [usedWords])
+  const queue = useMemo(() => visible?.filter((w) => !used.has(w.word)) ?? [], [visible, used])
+  const maxPoints = useMemo(() => visible?.reduce((t, w) => t + w.score, 0) ?? 0, [visible])
+  const usedPoints = useMemo(
+    () => visible?.reduce((t, w) => t + (used.has(w.word) ? w.score : 0), 0) ?? 0,
+    [visible, used],
+  )
 
   useEffect(() => {
     getSolver().ready.then(
@@ -112,7 +144,8 @@ export default function App() {
   // Arrow keys move through the word list (unless typing in a tile or text field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!words?.length || camera || e.target instanceof HTMLInputElement) return
+      const words = visible
+      if (!words?.length || camera || play || e.target instanceof HTMLInputElement) return
       const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
       if (step !== undefined) {
         e.preventDefault()
@@ -124,7 +157,10 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [words, camera])
+  }, [visible, camera, play])
+
+  // Keep the selection inside the list as words are hidden.
+  const selectedIndex = visible?.length ? Math.min(selected, visible.length - 1) : 0
 
   /** A tile the user fixed after OCR: save its glyph under the right letter. */
   const learn = useCallback((index: number, letter: string) => {
@@ -171,8 +207,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target
-      if (camera || e.metaKey || e.ctrlKey || e.altKey) return
+      if (camera || play || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
       if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
+      if (t instanceof Element && t.closest('.words')) return // keys in the word list are for the list
       if (/^[a-z]$/i.test(e.key)) {
         e.preventDefault()
         applyBoard(typeLetter(letters, e.key.toUpperCase()))
@@ -183,7 +220,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [letters, camera, applyBoard])
+  }, [letters, camera, play, applyBoard])
 
   const setAll = (text: string) => {
     const chars = text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CELLS).split('')
@@ -245,9 +282,61 @@ export default function App() {
     setLearned(0)
   }
 
-  const summary = useMemo(() => (words ? summarize(words) : null), [words])
-  const path = words?.[selected]?.path ?? []
+  const setRank = (mode: RankMode) => {
+    setRankState(mode)
+    setSelected(0)
+    try {
+      storage()?.setItem(RANK_KEY, mode)
+    } catch {
+      // not saved; fine
+    }
+  }
+
+  const reject = useCallback((word: string) => {
+    rejected.add(word)
+    setRejectedWords(rejected.list())
+  }, [])
+
+  const restoreRejected = () => {
+    rejected.clear()
+    setRejectedWords([])
+  }
+
+  // Play mode: the current word is the first unplayed one in ranking order.
+  const current = queue[0] ?? null
+  const playNext = useCallback(() => {
+    if (!current) return
+    setPlayed({ board: boardKey, words: [...usedWords, current.word] })
+  }, [current, boardKey, usedWords])
+  const playBack = useCallback(() => {
+    if (usedWords.length) setPlayed({ board: boardKey, words: usedWords.slice(0, -1) })
+  }, [boardKey, usedWords])
+  const playReject = useCallback(() => {
+    if (current) reject(current.word)
+  }, [current, reject])
+  const exitPlay = useCallback(() => setPlay(false), [])
+  const restartPlay = useCallback(() => setPlayed({ board: boardKey, words: [] }), [boardKey])
+
+  const path = visible?.[selectedIndex]?.path ?? []
   const filled = letters.filter(Boolean).length
+
+  if (play && visible) {
+    return (
+      <PlayMode
+        letters={letters}
+        current={current}
+        left={queue.length}
+        usedPoints={usedPoints}
+        maxPoints={maxPoints}
+        canGoBack={usedWords.length > 0}
+        onNext={playNext}
+        onBack={playBack}
+        onReject={playReject}
+        onRestart={restartPlay}
+        onExit={exitPlay}
+      />
+    )
+  }
 
   return (
     <main className="app">
@@ -288,13 +377,46 @@ export default function App() {
       <section className="results" aria-live="polite">
         {dict === 'error' ? (
           <p className="empty">Couldn't load the dictionary. Reload to try again.</p>
-        ) : words && summary ? (
+        ) : visible ? (
           <>
-            <p className="summary">
-              <strong>{summary.count.toLocaleString()}</strong> words ·{' '}
-              <strong>{summary.totalScore.toLocaleString()}</strong> points
-            </p>
-            <WordList words={words} selected={selected} onSelect={setSelected} />
+            <div className="results-bar">
+              <p className="summary">
+                <strong>{visible.length.toLocaleString()}</strong> words ·{' '}
+                <strong>{maxPoints.toLocaleString()}</strong> points
+                {usedPoints > 0 && <> · played {usedPoints.toLocaleString()}</>}
+              </p>
+              <div className="segmented" role="radiogroup" aria-label="Rank words by">
+                {(
+                  [
+                    ['fast', 'Fastest points'],
+                    ['big', 'Biggest words'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={rank === mode}
+                    className={rank === mode ? 'on' : undefined}
+                    onClick={() => setRank(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {visible.length > 0 && (
+                <button type="button" className="button primary play-start" onClick={() => setPlay(true)}>
+                  ▶ Play
+                </button>
+              )}
+            </div>
+            <WordList
+              words={visible}
+              selected={selectedIndex}
+              onSelect={setSelected}
+              used={used}
+              onReject={reject}
+            />
           </>
         ) : (
           <p className="empty">
@@ -306,6 +428,15 @@ export default function App() {
           </p>
         )}
       </section>
+
+      {rejectedCount > 0 && (
+        <p className="learned">
+          Hiding {rejectedCount} word{rejectedCount > 1 ? 's' : ''} that didn't count.{' '}
+          <button type="button" className="link" onClick={restoreRejected}>
+            Show them again
+          </button>
+        </p>
+      )}
 
       {learned > 0 && (
         <p className="learned">

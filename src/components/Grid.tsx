@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useId, useRef } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 import { lettersOf, showTile, typedLetter } from '../board'
 
@@ -21,6 +21,8 @@ interface GridProps {
   onChange: (index: number, letter: string) => void
   /** Several letters at once (pasted into a tile), written from `start` onwards. */
   onFill: (start: number, letters: string[]) => void
+  /** Show tiles without editing (Play mode): no inputs, no keyboard. */
+  readOnly?: boolean
 }
 
 /** Center of a tile in the SVG overlay's 0..SIZE coordinate space. */
@@ -28,7 +30,29 @@ function center(index: number): [number, number] {
   return [(index % SIZE) + 0.5, Math.floor(index / SIZE) + 0.5]
 }
 
-export function Grid({ letters, path, review, onChange, onFill }: GridProps) {
+/**
+ * Arrow segments between consecutive tiles of a path, trimmed so they sit in the gaps
+ * and leave the letters (and step numbers) readable.
+ */
+function arrows(path: number[]): { x1: number; y1: number; x2: number; y2: number }[] {
+  const out = []
+  for (let k = 1; k < path.length; k++) {
+    const [ax, ay] = center(path[k - 1])
+    const [bx, by] = center(path[k])
+    const len = Math.hypot(bx - ax, by - ay)
+    const trim = 0.3 / len
+    out.push({
+      x1: ax + (bx - ax) * trim,
+      y1: ay + (by - ay) * trim,
+      x2: bx - (bx - ax) * trim,
+      y2: by - (by - ay) * trim,
+    })
+  }
+  return out
+}
+
+export function Grid({ letters, path, review, onChange, onFill, readOnly = false }: GridProps) {
+  const markerId = `arrow-${useId().replace(/:/g, '')}`
   const inputs = useRef<(HTMLInputElement | null)[]>([])
 
   const focusTile = (i: number) => {
@@ -80,11 +104,10 @@ export function Grid({ letters, path, review, onChange, onFill }: GridProps) {
   }
 
   const order = new Map(path.map((tile, n) => [tile, n]))
-  const points = path.map((tile) => center(tile).join(',')).join(' ')
-  const start = path.length ? center(path[0]) : null
+  const key = path.join('.')
 
   return (
-    <div className="grid" role="group" aria-label="Letter grid">
+    <div className={readOnly ? 'grid read-only' : 'grid'} role="group" aria-label="Letter grid">
       {letters.map((letter, i) => {
         const n = order.get(i)
         const check = review?.[i] ?? null
@@ -101,34 +124,48 @@ export function Grid({ letters, path, review, onChange, onFill }: GridProps) {
           <div className="cell" key={i}>
             {n !== undefined && (
               // Keyed by the path so the stagger animation replays for each word,
-              // without re-mounting (and un-focusing) the input itself.
+              // without re-mounting (and un-focusing) the input itself. Sibling keys
+              // must differ (glow vs step), or React leaves stale spans behind.
               <span
-                key={path.join('.')}
+                key={`${key}-glow`}
                 className={n === 0 ? 'glow start' : 'glow'}
                 style={{ animationDelay: `${n * 70}ms` }}
               />
             )}
-            <input
-              ref={(el) => {
-                inputs.current[i] = el
-              }}
-              className={cls}
-              value={showTile(letter)}
-              onChange={handleChange(i)}
-              onKeyDown={handleKeyDown(i)}
-              onPaste={handlePaste(i)}
-              onFocus={(e) => e.target.select()}
-              inputMode="text"
-              autoCapitalize="characters"
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              enterKeyHint="next"
-              aria-label={`Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}${
-                check ? `, check this tile${check.alt ? `, maybe ${showTile(check.alt)}` : ''}` : ''
-              }`}
-            />
-            {check?.alt && (
+            {readOnly ? (
+              <div className={`${cls} static`}>{showTile(letter)}</div>
+            ) : (
+              <input
+                ref={(el) => {
+                  inputs.current[i] = el
+                }}
+                className={cls}
+                value={showTile(letter)}
+                onChange={handleChange(i)}
+                onKeyDown={handleKeyDown(i)}
+                onPaste={handlePaste(i)}
+                onFocus={(e) => e.target.select()}
+                inputMode="text"
+                autoCapitalize="characters"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="next"
+                aria-label={`Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}${
+                  check ? `, check this tile${check.alt ? `, maybe ${showTile(check.alt)}` : ''}` : ''
+                }`}
+              />
+            )}
+            {n !== undefined && (
+              <span
+                key={`${key}-step`}
+                className={n === 0 ? 'step first' : 'step'}
+                style={{ animationDelay: `${n * 70}ms` }}
+              >
+                {n + 1}
+              </span>
+            )}
+            {check?.alt && !readOnly && (
               <span className="alt-hint" aria-hidden="true">
                 {showTile(check.alt)}?
               </span>
@@ -138,8 +175,29 @@ export function Grid({ letters, path, review, onChange, onFill }: GridProps) {
       })}
       {path.length > 1 && (
         <svg className="path" viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden="true">
-          <polyline key={path.join('.')} points={points} pathLength={1} />
-          {start && <circle cx={start[0]} cy={start[1]} r={0.13} />}
+          <defs>
+            <marker
+              id={markerId}
+              viewBox="0 0 10 10"
+              refX="7"
+              refY="5"
+              markerWidth="3.2"
+              markerHeight="3.2"
+              orient="auto"
+            >
+              <path d="M0,0 L10,5 L0,10 z" />
+            </marker>
+          </defs>
+          <g key={key}>
+            {arrows(path).map((a, k) => (
+              <line
+                key={k}
+                {...a}
+                markerEnd={`url(#${markerId})`}
+                style={{ animationDelay: `${(k + 1) * 70}ms` }}
+              />
+            ))}
+          </g>
         </svg>
       )}
     </div>

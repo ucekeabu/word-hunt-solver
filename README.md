@@ -27,14 +27,18 @@ npm run lint
 - **Check the highlighted tiles:** orange means an unsure read, purple means the frames disagreed. A small badge suggests the likely alternative. Tap the tile and type to fix it.
 - **It learns from your fixes:** when you correct a tile after a read, its image is saved in this browser (localStorage) under the right letter, and later reads match against those samples first. "Forget them" at the bottom clears them.
 - **Fix or enter letters:** tap a tile and type; focus moves to the next tile. Backspace and arrow keys work inside the grid. With no tile selected, just type: letters fill the next empty tile left-to-right, top-to-bottom (typing on a full board starts a new one). Pasting a run of letters into a tile fills forward from it. You can also type all 25 letters, row by row, into the text box.
-- **Results:** the board solves itself as soon as all 25 tiles are filled. Words are sorted by points, then A–Z. Click a word, or use ↑/↓ (Home/End), to light up its path. The start tile is green.
+- **Results:** the board solves itself as soon as all 25 tiles are filled. Click a word, or use ↑/↓ (Home/End), to show its path: each tile is numbered in order with arrows between them, and the start tile glows green.
+- **Ranking:** "Fastest points" (default) ranks by points per second of swiping; "Biggest words" by points. Each word shows its estimated swipe time, and the path shown is the quickest one to swipe (fewest and gentlest turns). Tune the timing in `src/timing.config.ts`.
+- **Play mode:** tap "▶ Play" for one word at a time, very large, with its numbered path. Space (or tap the word or board) = next, Backspace = back, X = didn't count, Esc = done. Played words never come up twice on that board, and a running total shows points played vs the board's maximum.
+- **Didn't count:** the ✕ on a word (or X with the list focused, or X in Play mode) hides it on this and every future board (saved in this browser). "Show them again" at the bottom restores them.
 - **Share a board:** `?board=SERSPATGCLNIEATDORESPLSTE` prefills the grid.
 
 ## How it works
 
 - `src/solver/`: pure TypeScript.
   - `trie.ts` builds a trie from the word list.
-  - `solve.ts` runs a DFS from every tile over 8 neighbours, with no tile reuse, minimum 3 letters, and pruning on trie prefixes. A "Qu" tile spells two letters. It keeps one path per word and sorts by score descending, then alphabetically.
+  - `solve.ts` runs a DFS from every tile over 8 neighbours, with no tile reuse, minimum 3 letters, and pruning on trie prefixes. A "Qu" tile spells two letters. For each word it keeps the path that is quickest to swipe.
+  - `timing.ts` estimates swipe time for a path from `src/timing.config.ts`: a fixed cost per word, a cost per tile, a little extra for diagonal steps, and a cost for each change of direction that grows with its sharpness (45°, 90°, 135°, reversal). `rank.ts` orders words by points per second or by points.
   - `score.ts`: 3 letters = 100, 4 = 400, 5 = 800, 6 = 1400, 7 = 1800, 8 = 2200, then +400 for each extra letter.
   - `solver.worker.ts` loads `public/dict/enable1.txt` (the ENABLE list, public domain) and builds the trie once in a Web Worker, so the UI never blocks.
 - `src/ocr/`: lazy-loaded on first use. `pipeline.ts` runs these steps on one image or a burst of frames:

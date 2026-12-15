@@ -1,4 +1,5 @@
 import { scoreWord } from './score.ts'
+import { swipeTime } from './timing.ts'
 import type { Trie, TrieNode } from './trie.ts'
 
 export interface FoundWord {
@@ -7,6 +8,8 @@ export interface FoundWord {
   /** Tile indices (row * size + col) in spelling order. */
   path: number[]
   score: number
+  /** Estimated seconds to swipe `path` (the quickest path to swipe, when there are several). */
+  time: number
 }
 
 /** Precompute the neighbor list (8-connected) for every tile of an NxN board. */
@@ -78,8 +81,16 @@ export function solve(
     const len = depth + 1
     if (node.end) {
       const word = letters.slice(0, len).join('')
-      if (word.length >= minLength && !found.has(word)) {
-        found.set(word, { word, path: Array.from(path.subarray(0, len)), score: scoreWord(word) })
+      if (word.length >= minLength) {
+        // Keep the quickest-to-swipe path for each word (ties: the first found).
+        const tiles = path.subarray(0, len)
+        const time = swipeTime(tiles, size)
+        const seen = found.get(word)
+        if (!seen) found.set(word, { word, path: Array.from(tiles), score: scoreWord(word), time })
+        else if (time < seen.time - 1e-9) {
+          seen.path = Array.from(tiles)
+          seen.time = time
+        }
       }
     }
     if (node.children !== null) {
