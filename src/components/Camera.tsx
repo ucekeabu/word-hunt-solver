@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { boxToVideo, guideRect, quadSteady, videoToBox, visibleRegion } from '../camera/geometry'
 import type { Rect } from '../camera/geometry'
-import { boardFromSquare, detectBoard } from '../ocr/detectBoard'
-import type { Board } from '../ocr/detectBoard'
+import { SIZES } from '../boardSize'
+import type { BoardSize } from '../boardSize'
+import { detectBoard } from '../ocr/detectBoard'
+import type { GridSquare } from '../ocr/detectGrid'
 import type { Point } from '../ocr/homography'
 
+/** What the camera hands over: frames, where to read if no board is found, and the size. */
+export interface CameraCapture {
+  /** A burst of frames of the board (un-mirrored, the visible part of the video). */
+  frames: ImageData[]
+  /** The guide, in those frames' coordinates. */
+  guide: GridSquare
+  /** The size seen on the board (or chosen by the user, or the app's current size). */
+  size: BoardSize
+  /** True when the user picked the size: read only that size, whatever the tile layout says. */
+  forced: boolean
+}
+
 interface CameraProps {
-  /**
-   * A burst of frames of the board (un-mirrored, the visible part of the video), and
-   * the guide as a board in those frames' coordinates, to read if no board is found.
-   */
-  onCapture: (frames: ImageData[], fallback: Board) => void
+  /** The app's current board size: assumed if the board is never found. */
+  size: BoardSize
+  onCapture: (capture: CameraCapture) => void
   onClose: () => void
 }
 
@@ -47,7 +60,7 @@ function grab(video: HTMLVideoElement, region: Rect, maxDim: number): { image: I
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-export function Camera({ onCapture, onClose }: CameraProps) {
+export function Camera({ size: appSize, onCapture, onClose }: CameraProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -58,7 +71,10 @@ export function Camera({ onCapture, onClose }: CameraProps) {
   const [error, setError] = useState('')
   const [mirrored, setMirrored] = useState(false)
   const [box, setBox] = useState({ w: 0, h: 0 })
-  const [outline, setOutline] = useState<{ points: Point[]; locked: boolean } | null>(null)
+  const [outline, setOutline] = useState<{ points: Point[]; locked: boolean; n: number } | null>(null)
+  // null = detect the size from the tile layout; otherwise the user's override.
+  const [forced, setForced] = useState<BoardSize | null>(null)
+  const seen = useRef<BoardSize | null>(null)
   const [shots, setShots] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
   const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled
@@ -153,13 +169,13 @@ export function Camera({ onCapture, onClose }: CameraProps) {
     }
     if (!alive.current) return
     const g = boxToVideo(guideRect(box.w, box.h), box.w, box.h, r.video.videoWidth, r.video.videoHeight)
-    const fallback = boardFromSquare({
-      x: (g.x - r.rect.x) * scale,
-      y: (g.y - r.rect.y) * scale,
-      size: Math.min(g.w, g.h) * scale,
+    onCapture({
+      frames,
+      guide: { x: (g.x - r.rect.x) * scale, y: (g.y - r.rect.y) * scale, size: Math.min(g.w, g.h) * scale },
+      size: forced ?? seen.current ?? appSize,
+      forced: forced !== null,
     })
-    onCapture(frames, fallback)
-  }, [region, box.w, box.h, onCapture])
+  }, [region, box.w, box.h, onCapture, forced, appSize])
 
   // Scan the preview for the board; once it holds still, capture.
   useEffect(() => {
@@ -168,12 +184,15 @@ export function Camera({ onCapture, onClose }: CameraProps) {
       const r = region()
       if (!r || phaseRef.current !== 'live') return
       const { image, scale } = grab(r.video, r.rect, SCAN_MAX_DIM)
-      const found = detectBoard(image)
+      const found = detectBoard(image, forced ? { sizes: [forced], allowLarger: true } : {})
+      // A change of size between scans is a different board: start the steadiness count again.
+      if (found && found.n !== seen.current) history.current = []
       history.current = [...history.current.slice(-5), found ? found.corners : null]
       if (!found) {
         setOutline(null)
         return
       }
+      seen.current = found.n as BoardSize
       const locked = quadSteady(history.current, image.width, image.height)
       const points = found.corners.map((c) =>
         videoToBox(
@@ -185,11 +204,18 @@ export function Camera({ onCapture, onClose }: CameraProps) {
           mirrored,
         ),
       )
-      setOutline({ points, locked })
+      setOutline({ points, locked, n: found.n })
       if (locked) void capture()
     }, SCAN_MS)
     return () => window.clearInterval(timer)
-  }, [phase, region, capture, box.w, box.h, mirrored])
+  }, [phase, region, capture, box.w, box.h, mirrored, forced])
+
+  const chooseSize = (choice: BoardSize | null) => {
+    setForced(choice)
+    seen.current = null
+    history.current = []
+    setOutline(null)
+  }
 
   // Escape closes; Space or Enter captures.
   useEffect(() => {
@@ -214,8 +240,10 @@ export function Camera({ onCapture, onClose }: CameraProps) {
         : phase === 'reading'
           ? `Hold still… ${shots} of ${BURST}`
           : outline
-            ? 'Board found. Hold steady…'
+            ? `${outline.n}×${outline.n} board found. Hold steady…`
             : 'Point the camera at the board. It can be anywhere in view.'
+  // The guide's faint tile lines: the size being looked for, else the app's.
+  const guideN = outline?.n ?? forced ?? appSize
 
   return (
     <div className="camera" ref={rootRef} role="dialog" aria-modal="true" aria-label="Camera">
@@ -230,7 +258,9 @@ export function Camera({ onCapture, onClose }: CameraProps) {
         {phase !== 'error' && box.w > 0 && (
           <div
             className="camera-guide"
-            style={{ left: guide.x, top: guide.y, width: guide.w, height: guide.h }}
+            style={
+              { left: guide.x, top: guide.y, width: guide.w, height: guide.h, '--n': guideN } as CSSProperties
+            }
             aria-hidden="true"
           />
         )}
@@ -248,6 +278,20 @@ export function Camera({ onCapture, onClose }: CameraProps) {
         <button type="button" className="button ghost camera-chip" onClick={onClose}>
           Close
         </button>
+        <div className="segmented camera-sizes" role="radiogroup" aria-label="Board size">
+          {([null, ...SIZES] as const).map((n) => (
+            <button
+              key={n ?? 'auto'}
+              type="button"
+              role="radio"
+              aria-checked={forced === n}
+              className={forced === n ? 'on' : undefined}
+              onClick={() => chooseSize(n)}
+            >
+              {n ? `${n}×${n}` : 'Auto'}
+            </button>
+          ))}
+        </div>
         {canFullscreen && (
           <button type="button" className="button ghost camera-chip" onClick={toggleFullscreen}>
             {fullscreen ? 'Exit full screen' : 'Full screen'}

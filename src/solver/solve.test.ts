@@ -3,6 +3,8 @@ import { solve, summarize } from './solve.ts'
 import type { FoundWord } from './solve.ts'
 import { buildTrie, parseWordList, Trie } from './trie.ts'
 import dictText from '../../public/dict/enable1.txt?raw'
+import { MAX_SIZE } from '../boardSize.ts'
+import { swipeTime } from './timing.ts'
 
 function adjacent(a: number, b: number, size: number): boolean {
   const dr = Math.abs(Math.floor(a / size) - Math.floor(b / size))
@@ -169,7 +171,7 @@ describe('solve on a known 5x5 board with the real ENABLE dictionary', () => {
 
   it('loads the full dictionary', () => {
     expect(dict.length).toBe(172823)
-    expect(trie.size).toBe(dict.filter((w) => w.length >= 3 && w.length <= 25).length)
+    expect(trie.size).toBe(dict.filter((w) => w.length >= 3 && w.length <= MAX_SIZE * MAX_SIZE + 1).length)
   })
 
   it('finds known words and rejects impossible ones', () => {
@@ -197,5 +199,52 @@ describe('solve on a known 5x5 board with the real ENABLE dictionary', () => {
       .filter((w) => canTrace(w, board, 5))
       .sort()
     expect(words.map((w) => w.word).sort()).toEqual(expected)
+  })
+})
+
+describe('solve on a known 4x4 board with the real ENABLE dictionary', () => {
+  const dict = parseWordList(dictText)
+  const trie = buildTrie(dict)
+
+  // C A T S
+  // O R E D
+  // G N I P
+  // L A M B
+  const board = 'CATSOREDGNIPLAMB'.split('')
+
+  it('infers the size from 16 tiles and finds known words', () => {
+    const words = solve(board, trie)
+    const found = new Map(words.map((w) => [w.word, w]))
+    // Traced by hand: CAT/CATS along the top, RED across row 2, LAMB along the bottom,
+    // CORE (C down to O, right to R, right to E), CART, TEAR, RATE, DIRE.
+    for (const w of ['CAT', 'CATS', 'RED', 'LAMB', 'CORE', 'CART', 'TEAR', 'RATE', 'DIRE'])
+      expect(found.has(w), w).toBe(true)
+    // CAB: B is far from A. TRADE: no D next to A. QUIZ: no such letters.
+    for (const w of ['CAB', 'TRADE', 'QUIZ']) expect(found.has(w), w).toBe(false)
+    expect(found.get('CATS')!.path).toEqual([0, 1, 2, 3])
+    expect(found.get('LAMB')!.path).toEqual([12, 13, 14, 15])
+    expectValidPaths(words, board, 4)
+    expectSorted(words)
+  })
+
+  it('times paths on the 4x4 grid: a row is straight, so it beats the same length bent', () => {
+    const words = new Map(solve(board, trie).map((w) => [w.word, w]))
+    // CATS is a straight row; CORE turns a corner.
+    expect(words.get('CATS')!.time).toBeCloseTo(swipeTime([0, 1, 2, 3], 4))
+    expect(words.get('CATS')!.time).toBeLessThan(words.get('CORE')!.time)
+  })
+
+  it('matches an independent brute-force reference over every dictionary word', () => {
+    const expected = dict
+      .filter((w) => w.length >= 3 && w.length <= 16)
+      .map((w) => w.toUpperCase())
+      .filter((w) => canTrace(w, board, 4))
+      .sort()
+    expect(expected.length).toBeGreaterThan(50)
+    expect(solve(board, trie).map((w) => w.word).sort()).toEqual(expected)
+  })
+
+  it('rejects a tile count that is not a square', () => {
+    expect(() => solve(board.slice(0, 15), trie)).toThrow(/needs/)
   })
 })

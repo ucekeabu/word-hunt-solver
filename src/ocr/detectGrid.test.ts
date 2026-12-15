@@ -71,7 +71,7 @@ describe('detectGrid', () => {
     const img = makeImage(400, 800, GREEN);
     addUiNoise(img);
     const expected = drawBoard(img, 30, 260, 62, 8);
-    const got = detectGrid(img);
+    const got = detectGrid(img, 5);
     expect(got).not.toBeNull();
     expect(Math.abs(got!.x - expected.x)).toBeLessThanOrEqual(3);
     expect(Math.abs(got!.y - expected.y)).toBeLessThanOrEqual(3);
@@ -82,7 +82,7 @@ describe('detectGrid', () => {
     const img = makeImage(600, 1100, [40, 110, 70]);
     addUiNoise(img);
     const expected = drawBoard(img, 157, 480, 44, 9);
-    const got = detectGrid(img);
+    const got = detectGrid(img, 5);
     expect(got).not.toBeNull();
     expect(Math.abs(got!.x - expected.x)).toBeLessThanOrEqual(3);
     expect(Math.abs(got!.y - expected.y)).toBeLessThanOrEqual(3);
@@ -94,7 +94,7 @@ describe('detectGrid', () => {
     const expected = drawBoard(img, 25, 300, 60, 10);
     // Paint tile (2,2) saturated yellow, as when a tile is selected.
     fillRect(img, 25 + 2 * 70, 300 + 2 * 70, 60, 60, [250, 200, 0]);
-    const got = detectGrid(img);
+    const got = detectGrid(img, 5);
     expect(got).not.toBeNull();
     expect(Math.abs(got!.x - expected.x)).toBeLessThanOrEqual(3);
     expect(Math.abs(got!.y - expected.y)).toBeLessThanOrEqual(3);
@@ -116,13 +116,13 @@ describe('detectGrid', () => {
       data[i + 2] = rand() * 255;
       data[i + 3] = 255;
     }
-    expect(detectGrid({ width: w, height: h, data })).toBeNull();
+    expect(detectGrid({ width: w, height: h, data }, 5)).toBeNull();
   });
 
   it('returns null for a plain background with only UI noise', () => {
     const img = makeImage(400, 800, GREEN);
     addUiNoise(img);
-    expect(detectGrid(img)).toBeNull();
+    expect(detectGrid(img, 5)).toBeNull();
   });
 });
 

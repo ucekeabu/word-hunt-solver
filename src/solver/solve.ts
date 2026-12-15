@@ -63,8 +63,10 @@ export function solve(
   opts: { minLength?: number; size?: number } = {},
 ): FoundWord[] {
   const minLength = Math.max(1, opts.minLength ?? 3)
-  const size = opts.size ?? 5
+  // The board is N x N; N comes from the number of tiles unless given.
+  const size = opts.size ?? Math.round(Math.sqrt(board.length))
   const n = size * size
+  if (n !== board.length) throw new Error(`A ${size}x${size} board needs ${n} tiles, got ${board.length}`)
   const codes = Array.from({ length: n }, (_, i) => tileCodes(board[i]))
   const spelled = codes.map((c) => (c ? String.fromCharCode(...c.map((x) => 65 + x)) : ''))
   const neighbors = neighborTable(size)

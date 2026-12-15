@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { backspace, fillFrom, typeLetter } from './board'
+import { DEFAULT_SIZE, SIZES, isBoardSize, sizeOf } from './boardSize'
+import type { BoardSize } from './boardSize'
 import { cameraSupported } from './camera/support'
 import { Camera } from './components/Camera'
-import { Grid, SIZE } from './components/Grid'
+import type { CameraCapture } from './components/Camera'
+import { Grid } from './components/Grid'
 import { PlayMode } from './components/PlayMode'
 import type { TileReview } from './components/Grid'
 import { Upload } from './components/Upload'
 import { WordList } from './components/WordList'
-import type { Board } from './ocr/detectBoard'
 import type { BoardReading, OcrOptions } from './ocr'
+import type { GridSquare, RgbaImage } from './ocr/detectGrid'
 import { TemplateStore } from './ocr/templates'
 import type { KeyValueStore } from './ocr/templates'
 import { RejectedWords } from './rejected'
@@ -18,8 +21,10 @@ import { rankWords } from './solver/rank'
 import type { RankMode } from './solver/rank'
 import type { FoundWord } from './solver/solve'
 
-const CELLS = SIZE * SIZE
-const empty = () => Array<string>(CELLS).fill('')
+const empty = (size: number) => Array<string>(size * size).fill('')
+const sizeOfBoard = (letters: string[]) => Math.round(Math.sqrt(letters.length)) as BoardSize
+/** `chars` laid out row by row on an empty size x size board (extra letters are dropped). */
+const layout = (chars: string[], size: number) => fillFrom(empty(size), 0, chars)
 const isFull = (letters: string[]) => letters.every((l) => /^(?:[A-Z]|QU)$/.test(l))
 
 let solver: SolverClient | null = null
@@ -43,6 +48,26 @@ const rejected = new RejectedWords(storage())
 
 const RANK_KEY = 'whs.rank'
 const initialRank = (): RankMode => (storage()?.getItem(RANK_KEY) === 'big' ? 'big' : 'fast')
+
+const SIZE_KEY = 'whs.size'
+const savedSize = (): BoardSize => {
+  const n = Number(storage()?.getItem(SIZE_KEY))
+  return isBoardSize(n) ? n : DEFAULT_SIZE
+}
+const saveSize = (size: BoardSize) => {
+  try {
+    storage()?.setItem(SIZE_KEY, String(size))
+  } catch {
+    // not saved; fine
+  }
+}
+
+/** The images behind the last OCR read, so it can be read again at another size. */
+interface OcrSource {
+  frames: RgbaImage[]
+  guide?: GridSquare
+  fromCamera: boolean
+}
 
 /** The last OCR read, so a tile the user fixes can be learned from. */
 interface OcrSession {
@@ -74,12 +99,15 @@ function reviewMessage(review: (TileReview | null)[], detected: boolean, fromCam
 }
 
 export default function App() {
-  // Optional ?board=ABCDE... (25 letters, row by row) to prefill or share a board.
+  // Optional ?board=ABCD... (16 or 25 letters, row by row) to prefill or share a board.
+  // Its length picks the size; otherwise the last size used.
   const [letters, setLetters] = useState<string[]>(() => {
     const param = new URLSearchParams(location.search).get('board') ?? ''
-    const chars = param.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CELLS).split('')
-    return [...chars, ...empty()].slice(0, CELLS)
+    const chars = param.toUpperCase().replace(/[^A-Z]/g, '').split('')
+    return layout(chars, sizeOf(chars.length) ?? savedSize())
   })
+  const size = sizeOfBoard(letters)
+  const cells = letters.length
   const [review, setReview] = useState<(TileReview | null)[]>([])
   // Results are tagged with the board they belong to, so stale ones are never shown.
   const [result, setResult] = useState<{ board: string; words: FoundWord[] } | null>(null)
@@ -98,6 +126,7 @@ export default function App() {
   const solveId = useRef(0)
   const ocrAbort = useRef<AbortController | null>(null)
   const session = useRef<OcrSession | null>(null)
+  const ocrSource = useRef<OcrSource | null>(null)
   const boardKey = letters.join(',')
   const words = result && result.board === boardKey ? result.words : null
 
@@ -203,7 +232,7 @@ export default function App() {
   )
 
   // Type anywhere (no tile focused): letters go into the next empty tile, in reading
-  // order, and the board solves itself at 25. Backspace removes the last letter.
+  // order, and the board solves itself once full. Backspace removes the last letter.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target
@@ -223,32 +252,55 @@ export default function App() {
   }, [letters, camera, play, applyBoard])
 
   const setAll = (text: string) => {
-    const chars = text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CELLS).split('')
-    setLetters([...chars, ...empty()].slice(0, CELLS))
+    setLetters(layout(text.toUpperCase().replace(/[^A-Z]/g, '').split(''), size))
     setReview([])
     session.current = null
   }
 
-  /** Run an OCR job and put its result on the board. */
+  /**
+   * Read `source` and put the result on the board. The board takes the size found in
+   * the images; with `force`, only that size is looked for (the user's override).
+   */
   const runOcr = useCallback(
-    async (job: (o: OcrOptions) => Promise<BoardReading>, fromCamera: boolean) => {
+    async (
+      source: OcrSource | (() => Promise<OcrSource>),
+      assume: BoardSize,
+      force = false,
+      /** The board's size before this read, to say so when it changes. */
+      previous: BoardSize = assume,
+    ) => {
       ocrAbort.current?.abort()
       const abort = new AbortController()
       ocrAbort.current = abort
       setMessage('')
       setOcr({ progress: 0, stage: 'Loading reader…' })
+      let fromCamera = false
       try {
-        const reading = await job({
+        const m = await import('./ocr')
+        const src = typeof source === 'function' ? await source() : source
+        fromCamera = src.fromCamera
+        const options: OcrOptions = {
           signal: abort.signal,
           templates,
+          size: assume,
+          forceSize: force,
+          fallback: src.guide,
           onProgress: (progress, stage) => setOcr({ progress, stage }),
-        })
+        }
+        const reading: BoardReading = await m.recognizeImages(src.frames, options)
         if (abort.signal.aborted) return
+        ocrSource.current = src
         const flags = reading.cells.map((c) => (c.flag ? { flag: c.flag, alt: c.alt } : null))
+        const found = reading.size as BoardSize
+        saveSize(found)
         setLetters(reading.letters)
         setReview(flags)
         session.current = { letters: reading.letters, samples: reading.samples, saved: new Map() }
-        setMessage(reviewMessage(flags, reading.detected, fromCamera))
+        const switched =
+          reading.detected && !force && found !== previous
+            ? `Found a ${found}×${found} board. If it's really ${previous}×${previous}, tap ${previous}×${previous} above. `
+            : ''
+        setMessage(switched + reviewMessage(flags, reading.detected, fromCamera))
       } catch (err) {
         if (!abort.signal.aborted) {
           console.error(err)
@@ -263,18 +315,41 @@ export default function App() {
 
   const onImage = useCallback(
     (image: Blob) =>
-      runOcr(async (o) => (await import('./ocr')).recognizeBoard(image, o), false),
-    [runOcr],
+      runOcr(
+        async () => ({ frames: [await (await import('./ocr')).decodeImage(image)], fromCamera: false }),
+        size,
+      ),
+    [runOcr, size],
   )
 
   const closeCamera = useCallback(() => setCamera(false), [])
   const onCapture = useCallback(
-    (frames: ImageData[], fallback: Board) => {
+    ({ frames, guide, size: seen, forced }: CameraCapture) => {
       setCamera(false)
-      void runOcr(async (o) => (await import('./ocr')).recognizeImages(frames, { ...o, fallback }), true)
+      void runOcr({ frames, guide, fromCamera: true }, seen, forced, size)
     },
-    [runOcr],
+    [runOcr, size],
   )
+
+  /**
+   * The size toggle. Right after a read, it re-reads the same images at the chosen
+   * size (the user overriding what was detected). Otherwise it re-lays out the letters
+   * typed so far on the new board.
+   */
+  const chooseSize = (next: BoardSize) => {
+    saveSize(next)
+    if (next === size) return
+    const source = ocrSource.current
+    if (source && session.current && !ocr) {
+      void runOcr(source, next, true)
+      return
+    }
+    ocrSource.current = null
+    session.current = null
+    setReview([])
+    setMessage('')
+    setLetters(layout(letters.filter(Boolean), next))
+  }
 
   const forget = () => {
     templates.clear()
@@ -341,7 +416,24 @@ export default function App() {
   return (
     <main className="app">
       <header className="header">
-        <h1>Word Hunt Solver</h1>
+        <div className="title-row">
+          <h1>Word Hunt Solver</h1>
+          <div className="segmented size-toggle" role="radiogroup" aria-label="Board size">
+            {SIZES.map((n) => (
+              <button
+                key={n}
+                type="button"
+                role="radio"
+                aria-checked={size === n}
+                className={size === n ? 'on' : undefined}
+                onClick={() => chooseSize(n)}
+                disabled={ocr !== null}
+              >
+                {n}×{n}
+              </button>
+            ))}
+          </div>
+        </div>
         <Upload
           onImage={onImage}
           busy={ocr !== null}
@@ -356,14 +448,14 @@ export default function App() {
       <div className="type-row">
         <input
           className="type-all"
-          placeholder="…or type all 25 letters"
+          placeholder={`…or type all ${cells} letters`}
           value={letters.join('')}
           onChange={(e) => setAll(e.target.value)}
           autoCapitalize="characters"
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          aria-label="Type all 25 letters, row by row"
+          aria-label={`Type all ${cells} letters, row by row`}
         />
         {filled > 0 && (
           <button type="button" className="button ghost" onClick={() => setAll('')}>
@@ -424,7 +516,7 @@ export default function App() {
               ? 'Loading dictionary…'
               : filled === 0
                 ? 'Use the camera, upload or paste a screenshot, or just type the letters.'
-                : `${CELLS - filled} more letter${CELLS - filled === 1 ? '' : 's'} to go.`}
+                : `${cells - filled} more letter${cells - filled === 1 ? '' : 's'} to go.`}
           </p>
         )}
       </section>
@@ -447,7 +539,7 @@ export default function App() {
         </p>
       )}
 
-      {camera && <Camera onClose={closeCamera} onCapture={onCapture} />}
+      {camera && <Camera size={size} onClose={closeCamera} onCapture={onCapture} />}
     </main>
   )
 }

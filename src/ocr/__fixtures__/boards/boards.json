@@ -2,6 +2,7 @@
   {
     "file": "rounded.png",
     "font": "Arial Rounded MT Bold",
+    "size": 5,
     "letters": [
       "Q",
       "L",
@@ -33,6 +34,7 @@
   {
     "file": "helvetica.png",
     "font": "Helvetica",
+    "size": 5,
     "letters": [
       "M",
       "W",
@@ -64,6 +66,7 @@
   {
     "file": "avenir.png",
     "font": "Avenir Next",
+    "size": 5,
     "letters": [
       "T",
       "L",
@@ -95,6 +98,7 @@
   {
     "file": "verdana.png",
     "font": "Verdana",
+    "size": 5,
     "letters": [
       "E",
       "N",
@@ -126,6 +130,7 @@
   {
     "file": "trebuchet.png",
     "font": "Trebuchet MS",
+    "size": 5,
     "letters": [
       "D",
       "O",
@@ -157,6 +162,7 @@
   {
     "file": "georgia.png",
     "font": "Georgia",
+    "size": 5,
     "letters": [
       "F",
       "E",
@@ -183,6 +189,52 @@
       "H",
       "K",
       "Z"
+    ]
+  },
+  {
+    "file": "helvetica-4x4.png",
+    "font": "Helvetica",
+    "size": 4,
+    "letters": [
+      "C",
+      "A",
+      "T",
+      "S",
+      "O",
+      "R",
+      "E",
+      "D",
+      "G",
+      "N",
+      "I",
+      "P",
+      "L",
+      "A",
+      "M",
+      "B"
+    ]
+  },
+  {
+    "file": "georgia-4x4.png",
+    "font": "Georgia",
+    "size": 4,
+    "letters": [
+      "O",
+      "W",
+      "L",
+      "T",
+      "D",
+      "O",
+      "V",
+      "E",
+      "M",
+      "O",
+      "C",
+      "Q",
+      "F",
+      "I",
+      "U",
+      "N"
     ]
   }
 ]

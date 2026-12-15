@@ -55,3 +55,23 @@ describe('typedLetter', () => {
     expect(typedLetter('1', '')).toBe('')
   })
 })
+
+describe('a 4x4 board (16 tiles)', () => {
+  const empty16 = () => Array<string>(16).fill('')
+
+  it('fills 16 letters in reading order and then starts fresh', () => {
+    let b = empty16()
+    for (const ch of 'CATSOREDGNIPLAMB') b = typeLetter(b, ch)
+    expect(b.join('')).toBe('CATSOREDGNIPLAMB')
+    expect(b).toHaveLength(16)
+    expect(typeLetter(b, 'X')).toEqual(['X', ...Array(15).fill('')])
+  })
+
+  it('drops pasted letters past the 16th tile', () => {
+    expect(fillFrom(empty16(), 14, ['A', 'B', 'C'])).toEqual([...Array(14).fill(''), 'A', 'B'])
+  })
+
+  it('backspaces from the last filled tile', () => {
+    expect(backspace(fillFrom(empty16(), 0, ['A', 'B']))).toEqual(['A', ...Array(15).fill('')])
+  })
+})

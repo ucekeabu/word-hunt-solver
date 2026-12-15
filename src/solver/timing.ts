@@ -15,7 +15,7 @@ function turnSteps(dr1: number, dc1: number, dr2: number, dc2: number): number {
 }
 
 /** Seconds to swipe `path` (tile indices, row-major) on a `size` x `size` board. */
-export function swipeTime(path: ArrayLike<number>, size = 5, t: Timing = TIMING): number {
+export function swipeTime(path: ArrayLike<number>, size: number, t: Timing = TIMING): number {
   const n = path.length
   if (!n) return 0
   let time = t.perWord + t.perLetter * n
@@ -36,7 +36,7 @@ export function swipeTime(path: ArrayLike<number>, size = 5, t: Timing = TIMING)
 }
 
 /** Number of direction changes along a path. */
-export function turns(path: ArrayLike<number>, size = 5): number {
+export function turns(path: ArrayLike<number>, size: number): number {
   let count = 0
   for (let k = 2; k < path.length; k++) {
     const dr1 = Math.floor(path[k - 1] / size) - Math.floor(path[k - 2] / size)

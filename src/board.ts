@@ -1,4 +1,4 @@
-/** Pure helpers for editing the 25-letter board (row-major, '' = empty). */
+/** Pure helpers for editing an N x N board (row-major, '' = empty). Sizes come from the array. */
 
 /** "QU" tiles are shown as "Qu". */
 export const showTile = (letter: string) => (letter === 'QU' ? 'Qu' : letter)

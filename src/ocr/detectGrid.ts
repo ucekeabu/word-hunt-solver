@@ -1,5 +1,7 @@
 /**
- * Pure 5x5 tile-grid detection on an RGBA buffer.
+ * Pure n x n tile-grid detection on an RGBA buffer, axis-aligned only. The app now uses
+ * detectBoard.ts (any position, tilt or perspective); this is kept as the baseline the
+ * OCR accuracy test compares against, and for its shared blob helpers.
  *
  * Strategy:
  *  1. For several brightness thresholds (Otsu + fixed fallbacks), build a mask of
@@ -7,7 +9,7 @@
  *  2. Label connected components of the mask; keep blobs that are roughly square,
  *     reasonably filled (a dark letter punches a hole, so not 100%) and of a plausible size.
  *  3. For every blob, take its nearest right and lower neighbours of similar size as
- *     lattice pitch candidates and count how many similar blobs fall on a 5x5 lattice.
+ *     lattice pitch candidates and count how many similar blobs fall on an n x n lattice.
  *  4. The best lattice (>= MIN_MATCHES tiles) is refined by least squares and turned
  *     into a bounding square.
  */
@@ -39,9 +41,8 @@ interface Lattice {
   grid: GridSquare;
 }
 
-const GRID_N = 5;
-/** Minimum number of the 25 lattice positions that must hold a detected tile. */
-const MIN_MATCHES = 20;
+/** Share of the n x n lattice positions that must hold a detected tile (20 of 25). */
+const MIN_SHARE = 0.8;
 
 /** Rec. 601 luma, 0-255. */
 export function luma(r: number, g: number, b: number): number {
@@ -179,7 +180,8 @@ function median(values: number[]): number {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-function findLattice(blobs: TileBlob[], width: number, height: number): Lattice | null {
+function findLattice(blobs: TileBlob[], width: number, height: number, gridN: number): Lattice | null {
+  const MIN_MATCHES = Math.ceil(MIN_SHARE * gridN * gridN);
   let best: Lattice | null = null;
   if (blobs.length < MIN_MATCHES) return null;
 
@@ -207,23 +209,23 @@ function findLattice(blobs: TileBlob[], width: number, height: number): Lattice 
       const fj = (b.cy - a.cy) / py;
       const i = Math.round(fi);
       const j = Math.round(fj);
-      if (Math.abs(i) > GRID_N - 1 || Math.abs(j) > GRID_N - 1) continue;
+      if (Math.abs(i) > gridN - 1 || Math.abs(j) > gridN - 1) continue;
       if (Math.abs(fi - i) > tol || Math.abs(fj - j) > tol) continue;
       const key = `${i},${j}`;
       if (!cells.has(key)) cells.set(key, b);
     }
     if (cells.size < MIN_MATCHES) continue;
 
-    // Slide a 5x5 window over the lattice coordinates and keep the fullest one.
-    for (let oi = -(GRID_N - 1); oi <= 0; oi++) {
-      for (let oj = -(GRID_N - 1); oj <= 0; oj++) {
+    // Slide an n x n window over the lattice coordinates and keep the fullest one.
+    for (let oi = -(gridN - 1); oi <= 0; oi++) {
+      for (let oj = -(gridN - 1); oj <= 0; oj++) {
         const ks: number[] = [];
         const ls: number[] = [];
         const xs: number[] = [];
         const ys: number[] = [];
         const sides: number[] = [];
-        for (let i = 0; i < GRID_N; i++) {
-          for (let j = 0; j < GRID_N; j++) {
+        for (let i = 0; i < gridN; i++) {
+          for (let j = 0; j < gridN; j++) {
             const b = cells.get(`${oi + i},${oj + j}`);
             if (!b) continue;
             ks.push(i);
@@ -249,9 +251,9 @@ function findLattice(blobs: TileBlob[], width: number, height: number): Lattice 
 
         const tile = median(sides);
         const pitch = (fx.pitch + fy.pitch) / 2;
-        const size = (GRID_N - 1) * pitch + tile;
-        const centerX = fx.v0 + ((GRID_N - 1) / 2) * fx.pitch;
-        const centerY = fy.v0 + ((GRID_N - 1) / 2) * fy.pitch;
+        const size = (gridN - 1) * pitch + tile;
+        const centerX = fx.v0 + ((gridN - 1) / 2) * fx.pitch;
+        const centerY = fy.v0 + ((gridN - 1) / 2) * fy.pitch;
         let x = centerX - size / 2;
         let y = centerY - size / 2;
         // Clamp into the image.
@@ -277,10 +279,10 @@ function findLattice(blobs: TileBlob[], width: number, height: number): Lattice 
 }
 
 /**
- * Detect the 5x5 tile grid. Returns the bounding square (in the input image's pixel
+ * Detect an n x n tile grid. Returns the bounding square (in the input image's pixel
  * coordinates) spanning the outer edges of the outer tiles, or null if no lattice is found.
  */
-export function detectGrid(img: RgbaImage): GridSquare | null {
+export function detectGrid(img: RgbaImage, n: number): GridSquare | null {
   const { width, height, data } = img;
   if (width < 20 || height < 20 || data.length < width * height * 4) return null;
 
@@ -301,7 +303,7 @@ export function detectGrid(img: RgbaImage): GridSquare | null {
     for (const t of thresholds) {
       const mask = buildMask(img, t, maxSat);
       const blobs = findBlobs(mask, width, height);
-      const lattice = findLattice(blobs, width, height);
+      const lattice = findLattice(blobs, width, height, n);
       if (!lattice) continue;
       if (
         !best ||
@@ -310,7 +312,7 @@ export function detectGrid(img: RgbaImage): GridSquare | null {
       ) {
         best = lattice;
       }
-      if (best.score === GRID_N * GRID_N && best.residual < 1.5) return best.grid;
+      if (best.score === n * n && best.residual < 1.5) return best.grid;
     }
   }
   return best ? best.grid : null;

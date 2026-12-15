@@ -6,8 +6,7 @@
  */
 import { createWorker, OEM } from 'tesseract.js';
 import type { Worker as TesseractWorker } from 'tesseract.js';
-import type { Board } from './detectBoard';
-import type { RgbaImage } from './detectGrid';
+import type { GridSquare, RgbaImage } from './detectGrid';
 import { recognizeFrames } from './pipeline';
 import type { BoardReading } from './pipeline';
 import { tesseractEngine } from './tesseractEngine';
@@ -19,8 +18,11 @@ export type { BoardReading } from './pipeline';
 export interface OcrOptions {
   onProgress?: (fraction: number, stage: string) => void;
   signal?: AbortSignal;
-  /** Board to read if none is detected (e.g. the camera guide). */
-  fallback?: Board;
+  /** Board size to assume if no board is found; with `forceSize`, the only size looked for. */
+  size: number;
+  forceSize?: boolean;
+  /** Area to read if no board is found (e.g. the camera guide). */
+  fallback?: GridSquare;
   /** Letters learned from the user's corrections. */
   templates?: TemplateStore | null;
 }
@@ -118,7 +120,7 @@ export async function decodeImage(image: Blob): Promise<RgbaImage> {
 // ---------------------------------------------------------------------------
 
 /** Read a board from several frames of the same board (camera burst). */
-export function recognizeImages(frames: RgbaImage[], opts: OcrOptions = {}): Promise<BoardReading> {
+export function recognizeImages(frames: RgbaImage[], opts: OcrOptions): Promise<BoardReading> {
   const report = (f: number, stage: string) => opts.onProgress?.(Math.max(0, Math.min(1, f)), stage);
   return exclusive(async () => {
     report(0.02, 'Loading OCR engine');
@@ -131,6 +133,8 @@ export function recognizeImages(frames: RgbaImage[], opts: OcrOptions = {}): Pro
       return await recognizeFrames(frames, {
         engine: tesseractEngine(worker, toPng),
         templates: opts.templates,
+        size: opts.size,
+        forceSize: opts.forceSize,
         fallback: opts.fallback,
         signal: opts.signal,
         onProgress: (f, stage) => report(0.12 + 0.88 * f, stage),
@@ -141,8 +145,4 @@ export function recognizeImages(frames: RgbaImage[], opts: OcrOptions = {}): Pro
   });
 }
 
-/** Read a board from a screenshot. */
-export async function recognizeBoard(image: Blob, opts: OcrOptions = {}): Promise<BoardReading> {
-  opts.onProgress?.(0, 'Decoding image');
-  return recognizeImages([await decodeImage(image)], opts);
-}
+

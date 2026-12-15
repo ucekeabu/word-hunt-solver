@@ -18,9 +18,9 @@ describe('swipeTime', () => {
   it('rates a straight word faster than a zig-zag of the same length', () => {
     const straight = [0, 1, 2, 3, 4]
     const zigzag = [0, 6, 2, 8, 4] // diagonal down, up, down, up: a right-angle turn at every tile
-    expect(swipeTime(straight)).toBeLessThan(swipeTime(zigzag))
-    expect(turns(straight)).toBe(0)
-    expect(turns(zigzag)).toBe(3)
+    expect(swipeTime(straight, 5)).toBeLessThan(swipeTime(zigzag, 5))
+    expect(turns(straight, 5)).toBe(0)
+    expect(turns(zigzag, 5)).toBe(3)
   })
 
   it('charges more for sharper turns: straight < gentle bend < right angle < reversal', () => {
@@ -28,21 +28,21 @@ describe('swipeTime', () => {
     const gentle = [10, 11, 12, 18] // straight, then a 45-degree bend
     const corner = [10, 11, 12, 17] // a right angle
     const back = [10, 11, 12, 16] // a sharp turn back (135 degrees)
-    const times = [straight, gentle, corner, back].map((p) => swipeTime(p))
+    const times = [straight, gentle, corner, back].map((p) => swipeTime(p, 5))
     expect(times).toEqual([...times].sort((a, b) => a - b))
     expect(new Set(times).size).toBe(4)
   })
 
   it('is built from the config: per word, per letter, diagonals and turns', () => {
-    expect(swipeTime([0, 1, 2])).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter)
-    expect(swipeTime([0, 6, 12])).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter + 2 * TIMING.diagonalStep)
-    expect(swipeTime([0, 1, 5])).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter + TIMING.diagonalStep + TIMING.turn135)
-    expect(swipeTime([0, 1, 6])).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter + TIMING.turn90)
+    expect(swipeTime([0, 1, 2], 5)).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter)
+    expect(swipeTime([0, 6, 12], 5)).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter + 2 * TIMING.diagonalStep)
+    expect(swipeTime([0, 1, 5], 5)).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter + TIMING.diagonalStep + TIMING.turn135)
+    expect(swipeTime([0, 1, 6], 5)).toBeCloseTo(TIMING.perWord + 3 * TIMING.perLetter + TIMING.turn90)
     expect(swipeTime([0, 1, 2], 5, { ...TIMING, perLetter: 1 })).toBeCloseTo(TIMING.perWord + 3)
   })
 
   it('makes longer words take longer', () => {
-    expect(swipeTime([0, 1, 2, 3])).toBeGreaterThan(swipeTime([0, 1, 2]))
+    expect(swipeTime([0, 1, 2, 3], 5)).toBeGreaterThan(swipeTime([0, 1, 2], 5))
   })
 })
 
@@ -91,5 +91,26 @@ describe('RejectedWords', () => {
     b.remove('qi')
     b.clear()
     expect(new RejectedWords(storage).count).toBe(0)
+  })
+})
+
+describe('rejected words on both board sizes', () => {
+  it('hides a rejected word whether the board is 4x4 or 5x5', () => {
+    const trie = buildTrie(['tea', 'eat', 'ate'])
+    const store = new Map<string, string>()
+    const rejected = new RejectedWords({
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => void store.set(k, v),
+      removeItem: (k) => void store.delete(k),
+    })
+    rejected.add('ate')
+    // T E / A in the top-left corner: all three are adjacent, so TEA, EAT and ATE all fit.
+    const four = 'TEXX AXXX XXXX XXXX'.replace(/ /g, '').split('')
+    const five = 'TEXXX AXXXX XXXXX XXXXX XXXXX'.replace(/ /g, '').split('')
+    for (const board of [four, five]) {
+      const all = solve(board, trie).map((w) => w.word)
+      expect(all).toContain('ATE')
+      expect(all.filter((w) => !rejected.has(w)).sort()).toEqual(['EAT', 'TEA'])
+    }
   })
 })

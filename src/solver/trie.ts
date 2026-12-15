@@ -12,6 +12,8 @@ export interface TrieNode {
   end: boolean
 }
 
+import { MAX_SIZE } from '../boardSize.ts'
+
 const A = 97 // 'a'
 
 function newNode(): TrieNode {
@@ -85,7 +87,8 @@ export function buildTrie(
   opts: { minLength?: number; maxLength?: number } = {},
 ): Trie {
   const minLength = opts.minLength ?? 3
-  const maxLength = opts.maxLength ?? 25
+  // Longest word that fits the biggest board (every tile once, plus the U of a Qu tile).
+  const maxLength = opts.maxLength ?? MAX_SIZE * MAX_SIZE + 1
   const trie = new Trie()
   for (const raw of words) {
     const w = raw.trim().toLowerCase()

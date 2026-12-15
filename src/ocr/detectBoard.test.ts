@@ -103,10 +103,49 @@ describe('detectBoard', () => {
   });
 });
 
+describe('detectBoard: board size', () => {
+  it('finds a 4x4 board and reports its size', () => {
+    const img = canvas(400, 800, [74, 140, 62]);
+    const corners = tiles(img, 4, 30, 260, 80, 10);
+    const b = detectBoard(img)!;
+    expect(b.n).toBe(4);
+    expect(b.score).toBe(16);
+    b.corners.forEach((p, i) => expect(dist(p, corners[i])).toBeLessThan(4));
+  });
+
+  it('never reports a 5x5 board as 4x4', () => {
+    const img = canvas(400, 800, [74, 140, 62]);
+    tiles(img, 5, 30, 260, 62, 8);
+    expect(detectBoard(img)!.n).toBe(5);
+    // Looking only for 4x4, a 5x5 is a larger grid: rejected...
+    expect(detectBoard(img, { sizes: [4] })).toBeNull();
+    // ...unless the user insists on 4x4.
+    expect(detectBoard(img, { sizes: [4], allowLarger: true })!.n).toBe(4);
+  });
+
+  it('finds a 4x4 board off-centre, rotated and seen at an angle', () => {
+    const screen = canvas(400, 800, [74, 140, 62]);
+    tiles(screen, 4, 40, 260, 76, 10);
+    const pose = { width: 1280, height: 720, scale: 0.9, angle: -10, tilt: 0.15, offset: [-0.2, 0.05] as [number, number], blur: 1, noise: 4, glare: 0, seed: 5 };
+    const b = detectBoard(cameraFrame(screen, pose).frame)!;
+    expect(b.n).toBe(4);
+    expect(b.score).toBeGreaterThanOrEqual(15);
+  });
+
+  it('ignores a 4x4 lattice that is part of a bigger grid', () => {
+    const img = canvas(700, 700, [74, 140, 62]);
+    tiles(img, 6, 20, 20, 80, 20);
+    expect(detectBoard(img)).toBeNull();
+  });
+});
+
 describe('boardFromSquare', () => {
-  it('spans the square edge to edge', () => {
-    const b = boardFromSquare({ x: 100, y: 50, size: 500 });
-    expect(dist(b.corners[0], { x: 100, y: 50 })).toBeLessThan(1e-6);
-    expect(dist(b.corners[2], { x: 600, y: 550 })).toBeLessThan(1e-6);
+  it('spans the square edge to edge at either size', () => {
+    for (const n of [4, 5]) {
+      const b = boardFromSquare({ x: 100, y: 50, size: 500 }, n);
+      expect(b.n).toBe(n);
+      expect(dist(b.corners[0], { x: 100, y: 50 })).toBeLessThan(1e-6);
+      expect(dist(b.corners[2], { x: 600, y: 550 })).toBeLessThan(1e-6);
+    }
   });
 });

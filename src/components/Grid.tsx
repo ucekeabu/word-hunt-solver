@@ -1,9 +1,6 @@
 import { useId, useRef } from 'react'
-import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
+import type { CSSProperties, ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 import { lettersOf, showTile, typedLetter } from '../board'
-
-export const SIZE = 5
-const CELLS = SIZE * SIZE
 
 /** Why a tile should be checked: an unsure read, or frames that disagreed. */
 export interface TileReview {
@@ -13,6 +10,7 @@ export interface TileReview {
 }
 
 interface GridProps {
+  /** size * size tiles, row-major. The board's size comes from their count. */
   letters: string[]
   /** Tile indices of the selected word, in spelling order. */
   path: number[]
@@ -25,20 +23,20 @@ interface GridProps {
   readOnly?: boolean
 }
 
-/** Center of a tile in the SVG overlay's 0..SIZE coordinate space. */
-function center(index: number): [number, number] {
-  return [(index % SIZE) + 0.5, Math.floor(index / SIZE) + 0.5]
+/** Center of a tile in the SVG overlay's 0..size coordinate space. */
+function center(index: number, size: number): [number, number] {
+  return [(index % size) + 0.5, Math.floor(index / size) + 0.5]
 }
 
 /**
  * Arrow segments between consecutive tiles of a path, trimmed so they sit in the gaps
  * and leave the letters (and step numbers) readable.
  */
-function arrows(path: number[]): { x1: number; y1: number; x2: number; y2: number }[] {
+function arrows(path: number[], size: number): { x1: number; y1: number; x2: number; y2: number }[] {
   const out = []
   for (let k = 1; k < path.length; k++) {
-    const [ax, ay] = center(path[k - 1])
-    const [bx, by] = center(path[k])
+    const [ax, ay] = center(path[k - 1], size)
+    const [bx, by] = center(path[k], size)
     const len = Math.hypot(bx - ax, by - ay)
     const trim = 0.3 / len
     out.push({
@@ -54,9 +52,11 @@ function arrows(path: number[]): { x1: number; y1: number; x2: number; y2: numbe
 export function Grid({ letters, path, review, onChange, onFill, readOnly = false }: GridProps) {
   const markerId = `arrow-${useId().replace(/:/g, '')}`
   const inputs = useRef<(HTMLInputElement | null)[]>([])
+  const cells = letters.length
+  const size = Math.round(Math.sqrt(cells))
 
   const focusTile = (i: number) => {
-    const el = inputs.current[(i + CELLS) % CELLS]
+    const el = inputs.current[(i + cells) % cells]
     el?.focus()
     el?.select()
   }
@@ -66,18 +66,18 @@ export function Grid({ letters, path, review, onChange, onFill, readOnly = false
     const ch = typedLetter(e.target.value, letters[i], inserted)
     if (!ch) return
     onChange(i, ch)
-    if (i < CELLS - 1) focusTile(i + 1)
+    if (i < cells - 1) focusTile(i + 1)
     else e.target.blur()
   }
 
   // Pasting a run of letters into a tile fills forward from it.
   const handlePaste = (i: number) => (e: ClipboardEvent<HTMLInputElement>) => {
-    const chars = lettersOf(e.clipboardData.getData('text')).slice(0, CELLS - i)
+    const chars = lettersOf(e.clipboardData.getData('text')).slice(0, cells - i)
     if (chars.length < 2) return
     e.preventDefault()
     onFill(i, chars)
     const next = i + chars.length
-    if (next < CELLS) focusTile(next)
+    if (next < cells) focusTile(next)
     else e.currentTarget.blur()
   }
 
@@ -85,8 +85,8 @@ export function Grid({ letters, path, review, onChange, onFill, readOnly = false
     const moves: Record<string, number> = {
       ArrowLeft: -1,
       ArrowRight: 1,
-      ArrowUp: -SIZE,
-      ArrowDown: SIZE,
+      ArrowUp: -size,
+      ArrowDown: size,
     }
     if (e.key in moves) {
       e.preventDefault()
@@ -107,7 +107,12 @@ export function Grid({ letters, path, review, onChange, onFill, readOnly = false
   const key = path.join('.')
 
   return (
-    <div className={readOnly ? 'grid read-only' : 'grid'} role="group" aria-label="Letter grid">
+    <div
+      className={readOnly ? 'grid read-only' : 'grid'}
+      style={{ '--n': size } as CSSProperties}
+      role="group"
+      aria-label={`${size} by ${size} letter grid`}
+    >
       {letters.map((letter, i) => {
         const n = order.get(i)
         const check = review?.[i] ?? null
@@ -151,7 +156,7 @@ export function Grid({ letters, path, review, onChange, onFill, readOnly = false
                 autoCorrect="off"
                 spellCheck={false}
                 enterKeyHint="next"
-                aria-label={`Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}${
+                aria-label={`Row ${Math.floor(i / size) + 1}, column ${(i % size) + 1}${
                   check ? `, check this tile${check.alt ? `, maybe ${showTile(check.alt)}` : ''}` : ''
                 }`}
               />
@@ -174,7 +179,7 @@ export function Grid({ letters, path, review, onChange, onFill, readOnly = false
         )
       })}
       {path.length > 1 && (
-        <svg className="path" viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden="true">
+        <svg className="path" viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
           <defs>
             <marker
               id={markerId}
@@ -189,7 +194,7 @@ export function Grid({ letters, path, review, onChange, onFill, readOnly = false
             </marker>
           </defs>
           <g key={key}>
-            {arrows(path).map((a, k) => (
+            {arrows(path, size).map((a, k) => (
               <line
                 key={k}
                 {...a}

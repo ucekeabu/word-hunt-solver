@@ -35,8 +35,8 @@ function sample(img: RgbaImage, fx: number, fy: number): number {
 
 /** The inner part of tile `index` (row-major), as a `size` x `size` grayscale image. */
 export function sampleCell(img: RgbaImage, board: Board, index: number, size = 96, inner = INNER): GrayImage {
-  const col = index % 5;
-  const row = Math.floor(index / 5);
+  const col = index % board.n;
+  const row = Math.floor(index / board.n);
   const half = (board.tile * inner) / 2;
   const out = new Uint8ClampedArray(size * size);
   // Supersample 2x2 when the source is much larger than the output (avoids aliasing).

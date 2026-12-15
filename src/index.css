@@ -141,13 +141,16 @@ h1 {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
-/* Grid. Cells have no gap (spacing comes from padding), so tile centers sit
-   exactly at (col + 0.5) / 5, which is what the SVG path overlay assumes. */
+/* Grid of --n x --n tiles (set by Grid.tsx). Cells have no gap (spacing comes from
+   padding), so tile centers sit exactly at (col + 0.5) / n, which is what the SVG path
+   overlay assumes. Text scales with the tile: --scale is 1 on a 5x5, 1.25 on a 4x4. */
 .grid {
+  --n: 5;
+  --scale: calc(5 / var(--n));
   position: relative;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  grid-template-rows: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--n), minmax(0, 1fr));
   width: 100%;
   aspect-ratio: 1;
   padding: 6px;
@@ -180,7 +183,7 @@ h1 {
   box-shadow: 0 4px 0 var(--tile-edge), 0 6px 12px rgba(0, 0, 0, 0.18);
   text-align: center;
   text-transform: uppercase;
-  font-size: clamp(1.6rem, 9vw, 2.6rem);
+  font-size: calc(clamp(1.6rem, 9vw, 2.6rem) * var(--scale));
   font-weight: 800;
   caret-color: transparent;
   cursor: pointer;
@@ -279,7 +282,7 @@ h1 {
   border-radius: 50%;
   background: var(--line);
   color: #fff;
-  font-size: clamp(0.85rem, 4.2vw, 1.35rem);
+  font-size: calc(clamp(0.85rem, 4.2vw, 1.35rem) * var(--scale));
   font-weight: 800;
   line-height: 1;
   box-shadow: 0 0 0 2px var(--tile), 0 2px 6px rgba(0, 0, 0, 0.3);
@@ -482,7 +485,7 @@ h1 {
 }
 
 .tile.qu {
-  font-size: clamp(1.2rem, 6.5vw, 1.9rem);
+  font-size: calc(clamp(1.2rem, 6.5vw, 1.9rem) * var(--scale));
   text-transform: none;
 }
 
@@ -545,10 +548,17 @@ h1 {
 }
 
 .camera-guide {
+  --n: 5;
   position: absolute;
   border: 2px dashed rgba(255, 255, 255, 0.3);
   border-radius: 22px;
   pointer-events: none;
+  /* Faint tile lines for an --n x --n board. */
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.12) 1px, transparent 1px);
+  background-size: calc(100% / var(--n)) calc(100% / var(--n));
+  background-position: -1px -1px;
 }
 
 .camera-outline {
@@ -581,6 +591,10 @@ h1 {
 }
 
 .camera-chip {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.camera-top .camera-sizes {
   background: rgba(0, 0, 0, 0.5);
 }
 
@@ -794,4 +808,21 @@ h1 {
   .play-keys {
     display: none;
   }
+}
+
+/* Title with the 4x4 / 5x5 toggle beside it. */
+.title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.title-row h1 {
+  margin: 0;
+}
+
+.size-toggle button:disabled {
+  cursor: progress;
 }

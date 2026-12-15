@@ -8,9 +8,9 @@
  * Readings from all frames are combined by a confidence-weighted vote per cell.
  */
 import { boardFromSquare, cornersOf, detectBoard } from './detectBoard';
-import type { Board } from './detectBoard';
+import type { Board, DetectOptions } from './detectBoard';
 import { fallbackGrid } from './detectGrid';
-import type { RgbaImage } from './detectGrid';
+import type { GridSquare, RgbaImage } from './detectGrid';
 import { prepareGlyph } from './glyph';
 import type { Glyph } from './glyph';
 import { scaleH } from './homography';
@@ -48,8 +48,14 @@ const CASCADE: [ReadMode, number][] = [
 export interface RecognizeOptions {
   engine: OcrEngine;
   templates?: TemplateStore | null;
-  /** Board to read when none is found in any frame. Default: a guess for a phone screenshot. */
-  fallback?: Board;
+  /**
+   * Board size to assume when no board is found (the user's current choice). When
+   * `forceSize` is set, only this size is looked for, even inside a larger grid.
+   */
+  size: number;
+  forceSize?: boolean;
+  /** Area to read when no board is found (e.g. the camera guide). Default: a guess for a phone screenshot. */
+  fallback?: GridSquare;
   /** Use the shape checks for confusable letters (default true). */
   shapeChecks?: boolean;
   onProgress?: (fraction: number, stage: string) => void;
@@ -57,7 +63,9 @@ export interface RecognizeOptions {
 }
 
 export interface BoardReading {
-  /** 25 entries, row-major: 'A'..'Z', 'QU', or '' if unreadable. */
+  /** Tiles per side: detected, or the assumed size if no board was found. */
+  size: number;
+  /** size * size entries, row-major: 'A'..'Z', 'QU', or '' if unreadable. */
   letters: string[];
   cells: CellResult[];
   /** Normalised glyph per cell, to learn from if the user corrects it (null when blank). */
@@ -68,7 +76,6 @@ export interface BoardReading {
   frames: number;
 }
 
-const CELLS = 25;
 const DETECT_MAX_DIM = 1000;
 
 const CONFUSIONS: Record<string, string> = {
@@ -133,13 +140,13 @@ export function downscale(img: RgbaImage, maxDim: number): { image: RgbaImage; s
 }
 
 /** Detect the board on a downscaled copy and map it back to full resolution. */
-export function locateBoard(frame: RgbaImage): Board | null {
+export function locateBoard(frame: RgbaImage, opts: DetectOptions = {}): Board | null {
   const { image, scale } = downscale(frame, DETECT_MAX_DIM);
-  const found = detectBoard(image);
+  const found = detectBoard(image, opts);
   if (!found) return null;
   if (scale === 1) return found;
   const H = scaleH(found.H, 1 / scale);
-  return { ...found, H, corners: cornersOf(H, found.tile) };
+  return { ...found, H, corners: cornersOf(H, found.tile, found.n) };
 }
 
 function throwIfAborted(signal?: AbortSignal) {
@@ -215,27 +222,35 @@ export async function recognizeFrames(frames: RgbaImage[], opts: RecognizeOption
   if (!frames.length) throw new Error('No frames to read');
 
   report(0, 'Finding the board');
-  const located: { frame: RgbaImage; board: Board }[] = [];
+  const detect: DetectOptions = opts.forceSize ? { sizes: [opts.size], allowLarger: true } : {};
+  let located: { frame: RgbaImage; board: Board }[] = [];
   for (const frame of frames) {
     throwIfAborted(signal);
-    const board = locateBoard(frame);
+    const board = locateBoard(frame, detect);
     if (board) located.push({ frame, board });
   }
   const detected = located.length > 0;
   if (!detected) {
     const frame = frames[frames.length - 1];
-    located.push({ frame, board: opts.fallback ?? boardFromSquare(fallbackGrid(frame.width, frame.height)) });
+    const area = opts.fallback ?? fallbackGrid(frame.width, frame.height);
+    located.push({ frame, board: boardFromSquare(area, opts.size) });
   }
+  // Frames should agree on the size; if not, go with the majority.
+  const votes = new Map<number, number>();
+  for (const { board } of located) votes.set(board.n, (votes.get(board.n) ?? 0) + 1);
+  const size = [...votes.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+  located = located.filter((l) => l.board.n === size);
+  const cells = size * size;
 
-  const readings: CellReading[][] = Array.from({ length: CELLS }, () => []);
+  const readings: CellReading[][] = Array.from({ length: cells }, () => []);
   for (let f = 0; f < located.length; f++) {
     const { frame, board } = located[f];
-    for (let i = 0; i < CELLS; i++) {
+    for (let i = 0; i < cells; i++) {
       throwIfAborted(signal);
       if (settled(readings[i])) continue;
       report(
-        0.05 + 0.95 * ((f + i / CELLS) / located.length),
-        located.length > 1 ? `Reading frame ${f + 1} of ${located.length}` : `Reading letter ${i + 1} of 25`,
+        0.05 + 0.95 * ((f + i / cells) / located.length),
+        located.length > 1 ? `Reading frame ${f + 1} of ${located.length}` : `Reading letter ${i + 1} of ${cells}`,
       );
       const glyph = prepareGlyph(sampleCell(frame, board, i));
       const reading = await readGlyph(glyph, engine, templates, shapeChecks);
@@ -243,13 +258,13 @@ export async function recognizeFrames(frames: RgbaImage[], opts: RecognizeOption
     }
   }
 
-  const cells = readings.map((r) => vote(r));
+  const results = readings.map((r) => vote(r));
   const samples = readings.map((r, i) => {
     const best = r
-      .filter((x) => x.letter === cells[i].letter && x.sample)
+      .filter((x) => x.letter === results[i].letter && x.sample)
       .sort((a, b) => b.confidence - a.confidence)[0];
     return best?.sample ?? r.find((x) => x.sample)?.sample ?? null;
   });
   report(1, 'Done');
-  return { letters: cells.map((c) => c.letter), cells, samples, detected, frames: located.length };
+  return { size, letters: results.map((c) => c.letter), cells: results, samples, detected, frames: located.length };
 }
