@@ -1,59 +1,64 @@
 import { describe, expect, it } from 'vitest'
-import { BOTTOM_BAR, TOP_BAR, boxToVideo, expandClamped, guideRect, isSteady, normalise } from './geometry'
+import { boxToVideo, guideRect, quadSteady, videoToBox, visibleRegion } from './geometry'
 
 describe('guideRect', () => {
-  it('is a square centred horizontally, between the bars, on a portrait phone', () => {
-    const g = guideRect(390, 844)
-    expect(g.w).toBe(g.h)
-    expect(g.w).toBeCloseTo(390 * 0.88)
-    expect(g.x + g.w / 2).toBeCloseTo(195)
-    expect(g.y).toBeGreaterThanOrEqual(TOP_BAR)
-    expect(g.y + g.h).toBeLessThanOrEqual(844 - BOTTOM_BAR)
-  })
-
-  it('is limited by height on a landscape laptop', () => {
-    const g = guideRect(1280, 720)
-    expect(g.w).toBeCloseTo((720 - TOP_BAR - BOTTOM_BAR) * 0.94)
+  it('is a large centred square: ~86% of the shorter side', () => {
+    const phone = guideRect(390, 844)
+    expect(phone.w).toBe(phone.h)
+    expect(phone.w).toBeCloseTo(390 * 0.86)
+    expect(phone.x + phone.w / 2).toBeCloseTo(195)
+    expect(phone.y + phone.h / 2).toBeCloseTo(422)
+    expect(guideRect(1280, 720).w).toBeCloseTo(720 * 0.86)
   })
 })
 
-describe('boxToVideo', () => {
-  it('maps through object-fit: cover when the video is wider than the box', () => {
-    // 1920x1080 video in a 390x844 box: scale = 844/1080, cropped left and right.
-    const scale = 844 / 1080
-    const r = boxToVideo({ x: 0, y: 0, w: 390, h: 844 }, 390, 844, 1920, 1080)
+describe('visibleRegion', () => {
+  it('crops the sides when a landscape video fills a portrait view', () => {
+    // 1920x1080 in 390x844: scale 844/1080, visible width 390/scale px, centred.
+    const r = visibleRegion(390, 844, 1920, 1080)
     expect(r.h).toBeCloseTo(1080)
-    expect(r.w).toBeCloseTo(390 / scale)
-    expect(r.x + r.w / 2).toBeCloseTo(960) // still centred
+    expect(r.w).toBeCloseTo(390 / (844 / 1080))
+    expect(r.x + r.w / 2).toBeCloseTo(960)
+    expect(r.y).toBe(0)
   })
 
-  it('is the identity when sizes match', () => {
-    expect(boxToVideo({ x: 10, y: 20, w: 30, h: 30 }, 100, 100, 100, 100)).toEqual({ x: 10, y: 20, w: 30, h: 30 })
-  })
-})
-
-describe('expandClamped', () => {
-  it('adds a margin and stays inside the frame', () => {
-    expect(expandClamped({ x: 100, y: 100, w: 100, h: 100 }, 0.1, 1000, 1000)).toEqual({ x: 90, y: 90, w: 120, h: 120 })
-    expect(expandClamped({ x: 0, y: 0, w: 100, h: 100 }, 0.1, 105, 1000)).toEqual({ x: 0, y: 0, w: 105, h: 110 })
+  it('is the whole frame when the aspect ratios match', () => {
+    expect(visibleRegion(640, 360, 1280, 720)).toEqual({ x: 0, y: 0, w: 1280, h: 720 })
   })
 })
 
-describe('isSteady', () => {
-  const s = (x: number, y = 0.1, size = 0.8) => ({ x, y, size })
-
-  it('needs three close detections in a row', () => {
-    expect(isSteady([s(0.1), s(0.11)])).toBe(false)
-    expect(isSteady([s(0.1), s(0.11), s(0.105)])).toBe(true)
+describe('videoToBox / boxToVideo', () => {
+  it('round-trips a point and its rect', () => {
+    const p = videoToBox({ x: 960, y: 540 }, 390, 844, 1920, 1080)
+    expect(p.x).toBeCloseTo(195)
+    expect(p.y).toBeCloseTo(422)
+    const r = boxToVideo({ x: p.x, y: p.y, w: 10, h: 10 }, 390, 844, 1920, 1080)
+    expect(r.x).toBeCloseTo(960)
+    expect(r.y).toBeCloseTo(540)
   })
 
-  it('is broken by a missed frame, movement, or a grid that is too small', () => {
-    expect(isSteady([s(0.1), null, s(0.1)])).toBe(false)
-    expect(isSteady([s(0.1), s(0.2), s(0.1)])).toBe(false)
-    expect(isSteady([s(0.1, 0.1, 0.3), s(0.1, 0.1, 0.3), s(0.1, 0.1, 0.3)])).toBe(false)
+  it('flips x when the preview is mirrored', () => {
+    const left = videoToBox({ x: 0, y: 360 }, 1280, 720, 1280, 720, true)
+    expect(left.x).toBeCloseTo(1280)
+    expect(left.y).toBeCloseTo(360)
+  })
+})
+
+describe('quadSteady', () => {
+  const quad = (dx: number) => [
+    { x: 100 + dx, y: 100 },
+    { x: 500 + dx, y: 100 },
+    { x: 500 + dx, y: 500 },
+    { x: 100 + dx, y: 500 },
+  ]
+
+  it('needs three detections in a row that barely move', () => {
+    expect(quadSteady([quad(0), quad(5)], 1280, 720)).toBe(false)
+    expect(quadSteady([quad(0), quad(5), quad(10)], 1280, 720)).toBe(true)
   })
 
-  it('normalises by the crop', () => {
-    expect(normalise({ x: 50, y: 25, size: 400 }, 500, 500)).toEqual({ x: 0.1, y: 0.05, size: 0.8 })
+  it('is broken by a missed detection or by movement', () => {
+    expect(quadSteady([quad(0), null, quad(0)], 1280, 720)).toBe(false)
+    expect(quadSteady([quad(0), quad(80), quad(0)], 1280, 720)).toBe(false)
   })
 })

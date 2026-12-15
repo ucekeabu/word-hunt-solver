@@ -3,26 +3,67 @@ import { backspace, fillFrom, typeLetter } from './board'
 import { cameraSupported } from './camera/support'
 import { Camera } from './components/Camera'
 import { Grid, SIZE } from './components/Grid'
+import type { TileReview } from './components/Grid'
 import { Upload } from './components/Upload'
 import { WordList } from './components/WordList'
+import type { Board } from './ocr/detectBoard'
+import type { BoardReading, OcrOptions } from './ocr'
+import { TemplateStore } from './ocr/templates'
+import type { KeyValueStore } from './ocr/templates'
 import { createSolver } from './solver/client'
 import type { SolverClient } from './solver/client'
 import { summarize } from './solver/solve'
 import type { FoundWord } from './solver/solve'
-import type { GridSquare } from './ocr/detectGrid'
 
 const CELLS = SIZE * SIZE
 const empty = () => Array<string>(CELLS).fill('')
-const isFull = (letters: string[]) => letters.every((l) => /^[A-Z]$/.test(l))
-
-/** OCR reads below this confidence get flagged for a quick check. Tesseract's
- *  single-character confidences are uneven even when right, so keep this low. */
-const LOW_CONFIDENCE = 10
+const isFull = (letters: string[]) => letters.every((l) => /^(?:[A-Z]|QU)$/.test(l))
 
 let solver: SolverClient | null = null
 const getSolver = () => (solver ??= createSolver())
 
+/** localStorage if it works here (not in some private modes), else none. */
+function storage(): KeyValueStore | null {
+  try {
+    localStorage.setItem('whs.probe', '1')
+    localStorage.removeItem('whs.probe')
+    return localStorage
+  } catch {
+    return null
+  }
+}
+
+/** Letters learned from the user's corrections, shared by every read. */
+const templates = new TemplateStore(storage())
+
+/** The last OCR read, so a tile the user fixes can be learned from. */
+interface OcrSession {
+  letters: string[]
+  samples: (Uint8Array | null)[]
+  /** Sample id saved for each corrected tile, so a re-correction replaces it. */
+  saved: Map<number, string>
+}
+
 type DictState = 'loading' | 'ready' | 'error'
+
+function reviewMessage(review: (TileReview | null)[], detected: boolean, fromCamera: boolean): string {
+  const low = review.filter((r) => r?.flag === 'low').length
+  const disagree = review.filter((r) => r?.flag === 'disagree').length
+  const n = low + disagree
+  const lost = detected
+    ? ''
+    : fromCamera
+      ? "Couldn't find the board, so I read the area inside the guide. "
+      : "Couldn't find the grid clearly. "
+  if (!n) return lost ? `${lost}Check the letters below.` : ''
+  const legend =
+    low && disagree
+      ? ' (orange: unsure, purple: the frames disagreed)'
+      : disagree
+        ? ' (purple: the frames disagreed)'
+        : ''
+  return `${lost}Check the ${n} highlighted tile${n > 1 ? 's' : ''}${legend}. Tap one and type to fix it; fixes teach the reader.`
+}
 
 export default function App() {
   // Optional ?board=ABCDE... (25 letters, row by row) to prefill or share a board.
@@ -31,7 +72,7 @@ export default function App() {
     const chars = param.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CELLS).split('')
     return [...chars, ...empty()].slice(0, CELLS)
   })
-  const [uncertain, setUncertain] = useState<boolean[]>([])
+  const [review, setReview] = useState<(TileReview | null)[]>([])
   // Results are tagged with the board they belong to, so stale ones are never shown.
   const [result, setResult] = useState<{ board: string; words: FoundWord[] } | null>(null)
   const [selected, setSelected] = useState(0)
@@ -39,9 +80,12 @@ export default function App() {
   const [ocr, setOcr] = useState<{ progress: number; stage: string } | null>(null)
   const [message, setMessage] = useState('')
   const [camera, setCamera] = useState(false)
+  const [learned, setLearned] = useState(templates.count)
   const solveId = useRef(0)
   const ocrAbort = useRef<AbortController | null>(null)
-  const words = result && result.board === letters.join('') ? result.words : null
+  const session = useRef<OcrSession | null>(null)
+  const boardKey = letters.join(',')
+  const words = result && result.board === boardKey ? result.words : null
 
   useEffect(() => {
     getSolver().ready.then(
@@ -53,7 +97,7 @@ export default function App() {
   // Solve automatically whenever the board is complete.
   useEffect(() => {
     if (!isFull(letters)) return
-    const board = letters.join('')
+    const board = letters.join(',')
     const id = ++solveId.current
     getSolver()
       .solve(letters)
@@ -68,7 +112,7 @@ export default function App() {
   // Arrow keys move through the word list (unless typing in a tile or text field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!words?.length || e.target instanceof HTMLInputElement) return
+      if (!words?.length || camera || e.target instanceof HTMLInputElement) return
       const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
       if (step !== undefined) {
         e.preventDefault()
@@ -80,17 +124,38 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [words])
+  }, [words, camera])
 
-  const setLetter = useCallback((index: number, letter: string) => {
-    setLetters((prev) => prev.map((l, i) => (i === index ? letter : l)))
-    setUncertain((prev) => prev.map((u, i) => (i === index ? false : u)))
+  /** A tile the user fixed after OCR: save its glyph under the right letter. */
+  const learn = useCallback((index: number, letter: string) => {
+    const s = session.current
+    const sample = s?.samples[index]
+    if (!s || !sample || !letter) return
+    const previous = s.saved.get(index)
+    if (previous) {
+      templates.remove(previous)
+      s.saved.delete(index)
+    }
+    if (letter !== s.letters[index]) s.saved.set(index, templates.add(letter, sample))
+    setLearned(templates.count)
   }, [])
 
-  /** Replace the board, clearing OCR flags on every tile that changed. */
+  // Typing into a tile.
+  const setLetter = useCallback(
+    (index: number, letter: string) => {
+      setLetters((prev) => prev.map((l, i) => (i === index ? letter : l)))
+      setReview((prev) => prev.map((r, i) => (i === index ? null : r)))
+      learn(index, letter)
+    },
+    [learn],
+  )
+
+  /** Replace the board, clearing review flags on every tile that changed. */
   const applyBoard = useCallback(
     (next: string[]) => {
-      setUncertain((flags) => flags.map((u, i) => u && next[i] === letters[i]))
+      const changed = next.filter((l, i) => l !== letters[i]).length
+      if (changed > 1) session.current = null // a new board, not a correction
+      setReview((flags) => flags.map((r, i) => (next[i] === letters[i] ? r : null)))
       setLetters(next)
     },
     [letters],
@@ -123,54 +188,62 @@ export default function App() {
   const setAll = (text: string) => {
     const chars = text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CELLS).split('')
     setLetters([...chars, ...empty()].slice(0, CELLS))
-    setUncertain([])
+    setReview([])
+    session.current = null
   }
 
-  const onImage = useCallback(async (image: Blob, fallback?: GridSquare) => {
-    ocrAbort.current?.abort()
-    const abort = new AbortController()
-    ocrAbort.current = abort
-    setMessage('')
-    setOcr({ progress: 0, stage: 'Loading reader…' })
-    try {
-      const { recognizeBoard } = await import('./ocr')
-      const result = await recognizeBoard(image, {
-        signal: abort.signal,
-        fallback,
-        onProgress: (progress, stage) => setOcr({ progress, stage }),
-      })
-      if (abort.signal.aborted) return
-      const flags = result.letters.map((l, i) => !l || result.confidences[i] < LOW_CONFIDENCE)
-      setLetters(result.letters)
-      setUncertain(flags)
-      const unsure = flags.filter(Boolean).length
-      if (!result.grid) {
-        setMessage(
-          fallback
-            ? 'Read the letters inside the guide. Check them below.'
-            : "Couldn't find the grid clearly. Check the letters below.",
-        )
-      } else if (unsure) {
-        setMessage(`Check the ${unsure} highlighted tile${unsure > 1 ? 's' : ''}, then tap to fix.`)
+  /** Run an OCR job and put its result on the board. */
+  const runOcr = useCallback(
+    async (job: (o: OcrOptions) => Promise<BoardReading>, fromCamera: boolean) => {
+      ocrAbort.current?.abort()
+      const abort = new AbortController()
+      ocrAbort.current = abort
+      setMessage('')
+      setOcr({ progress: 0, stage: 'Loading reader…' })
+      try {
+        const reading = await job({
+          signal: abort.signal,
+          templates,
+          onProgress: (progress, stage) => setOcr({ progress, stage }),
+        })
+        if (abort.signal.aborted) return
+        const flags = reading.cells.map((c) => (c.flag ? { flag: c.flag, alt: c.alt } : null))
+        setLetters(reading.letters)
+        setReview(flags)
+        session.current = { letters: reading.letters, samples: reading.samples, saved: new Map() }
+        setMessage(reviewMessage(flags, reading.detected, fromCamera))
+      } catch (err) {
+        if (!abort.signal.aborted) {
+          console.error(err)
+          setMessage("Couldn't read that image. Try again, or type the letters.")
+        }
+      } finally {
+        if (ocrAbort.current === abort) setOcr(null)
       }
-    } catch (err) {
-      if (!abort.signal.aborted) {
-        console.error(err)
-        setMessage("Couldn't read that image. Try again, or type the letters.")
-      }
-    } finally {
-      if (ocrAbort.current === abort) setOcr(null)
-    }
-  }, [])
+    },
+    [],
+  )
+
+  const onImage = useCallback(
+    (image: Blob) =>
+      runOcr(async (o) => (await import('./ocr')).recognizeBoard(image, o), false),
+    [runOcr],
+  )
 
   const closeCamera = useCallback(() => setCamera(false), [])
   const onCapture = useCallback(
-    (image: Blob, guide: GridSquare) => {
+    (frames: ImageData[], fallback: Board) => {
       setCamera(false)
-      onImage(image, guide)
+      void runOcr(async (o) => (await import('./ocr')).recognizeImages(frames, { ...o, fallback }), true)
     },
-    [onImage],
+    [runOcr],
   )
+
+  const forget = () => {
+    templates.clear()
+    session.current?.saved.clear()
+    setLearned(0)
+  }
 
   const summary = useMemo(() => (words ? summarize(words) : null), [words])
   const path = words?.[selected]?.path ?? []
@@ -189,7 +262,7 @@ export default function App() {
         />
       </header>
 
-      <Grid letters={letters} path={path} uncertain={uncertain} onChange={setLetter} onFill={fill} />
+      <Grid letters={letters} path={path} review={review} onChange={setLetter} onFill={fill} />
 
       <div className="type-row">
         <input
@@ -233,9 +306,17 @@ export default function App() {
           </p>
         )}
       </section>
-      {camera && (
-        <Camera onClose={closeCamera} onCapture={onCapture} />
+
+      {learned > 0 && (
+        <p className="learned">
+          Learned {learned} letter sample{learned > 1 ? 's' : ''} from your fixes.{' '}
+          <button type="button" className="link" onClick={forget}>
+            Forget them
+          </button>
+        </p>
       )}
+
+      {camera && <Camera onClose={closeCamera} onCapture={onCapture} />}
     </main>
   )
 }

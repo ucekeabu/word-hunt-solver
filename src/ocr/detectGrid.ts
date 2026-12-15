@@ -24,7 +24,7 @@ export interface GridSquare {
   size: number;
 }
 
-interface TileBlob {
+export interface TileBlob {
   cx: number;
   cy: number;
   w: number;
@@ -44,7 +44,7 @@ const GRID_N = 5;
 const MIN_MATCHES = 20;
 
 /** Rec. 601 luma, 0-255. */
-function luma(r: number, g: number, b: number): number {
+export function luma(r: number, g: number, b: number): number {
   return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
@@ -78,7 +78,7 @@ export function otsuFromHistogram(hist: ArrayLike<number>): number {
   return bestT;
 }
 
-function findBlobs(mask: Uint8Array, width: number, height: number): TileBlob[] {
+export function findBlobs(mask: Uint8Array, width: number, height: number): TileBlob[] {
   const minDim = Math.min(width, height);
   const minSide = Math.max(6, minDim * 0.025);
   const maxSide = minDim / 3.5;
@@ -137,7 +137,7 @@ function findBlobs(mask: Uint8Array, width: number, height: number): TileBlob[] 
   return blobs;
 }
 
-function buildMask(img: RgbaImage, lumaThreshold: number, maxSat: number): Uint8Array {
+export function buildMask(img: RgbaImage, lumaThreshold: number, maxSat: number): Uint8Array {
   const { width, height, data } = img;
   const mask = new Uint8Array(width * height);
   for (let i = 0, p = 0; p < width * height; p++, i += 4) {

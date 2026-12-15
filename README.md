@@ -14,7 +14,7 @@ npm run dev        # http://localhost:5173
 Other scripts:
 
 ```bash
-npm test           # Vitest: solver, scoring, OCR grid detection and preprocessing
+npm test           # Vitest: solver, OCR stages, and the OCR accuracy benchmark (~20 s)
 npm run build      # type-check + production build to dist/
 npm run preview    # serve the production build
 npm run lint
@@ -22,8 +22,10 @@ npm run lint
 
 ## Using it
 
-- **Screenshot:** tap "Upload screenshot", drop an image on the page, or paste with Ctrl/Cmd+V. The letters are read into the grid. Tiles outlined in orange are low-confidence reads, so check them.
-- **Camera:** tap "Camera" and fit the board inside the 5x5 guide. It captures by itself once the board has held still for about a second, or tap "Capture". The frame is read like a screenshot; if the grid isn't found, the letters inside the guide are read. Uses the back camera on phones and the webcam on laptops (needs https or localhost).
+- **Camera:** tap "Camera". The preview fills the screen (laptops also get a "Full screen" button). Point it at the board: it doesn't need to fit the dashed guide, be centred, or be straight. An outline follows the board and turns green when it locks on; hold still and it captures a burst of 6 frames over about a second, or tap "Capture". Uses the back camera on phones and the webcam on laptops, where the preview is mirrored so moving the phone feels natural (letters are always read from the un-mirrored frame). Needs https or localhost.
+- **Screenshot:** tap "Upload screenshot", drop an image on the page, or paste with Ctrl/Cmd+V.
+- **Check the highlighted tiles:** orange means an unsure read, purple means the frames disagreed. A small badge suggests the likely alternative. Tap the tile and type to fix it.
+- **It learns from your fixes:** when you correct a tile after a read, its image is saved in this browser (localStorage) under the right letter, and later reads match against those samples first. "Forget them" at the bottom clears them.
 - **Fix or enter letters:** tap a tile and type; focus moves to the next tile. Backspace and arrow keys work inside the grid. With no tile selected, just type: letters fill the next empty tile left-to-right, top-to-bottom (typing on a full board starts a new one). Pasting a run of letters into a tile fills forward from it. You can also type all 25 letters, row by row, into the text box.
 - **Results:** the board solves itself as soon as all 25 tiles are filled. Words are sorted by points, then A–Z. Click a word, or use ↑/↓ (Home/End), to light up its path. The start tile is green.
 - **Share a board:** `?board=SERSPATGCLNIEATDORESPLSTE` prefills the grid.
@@ -32,19 +34,35 @@ npm run lint
 
 - `src/solver/`: pure TypeScript.
   - `trie.ts` builds a trie from the word list.
-  - `solve.ts` runs a DFS from every tile over 8 neighbours, with no tile reuse, minimum 3 letters, and pruning on trie prefixes. It keeps one path per word and sorts by score descending, then alphabetically.
+  - `solve.ts` runs a DFS from every tile over 8 neighbours, with no tile reuse, minimum 3 letters, and pruning on trie prefixes. A "Qu" tile spells two letters. It keeps one path per word and sorts by score descending, then alphabetically.
   - `score.ts`: 3 letters = 100, 4 = 400, 5 = 800, 6 = 1400, 7 = 1800, 8 = 2200, then +400 for each extra letter.
-  - `solver.worker.ts` loads `public/dict/enable1.txt` (the ENABLE list, public domain) and builds the trie once in a Web Worker, so the UI never blocks. A solve takes about a millisecond.
-- `src/ocr/`: lazy-loaded on first use.
-  - `detectGrid.ts` finds the 5x5 lattice of light tiles.
-  - `preprocess.ts` crops each cell to grayscale, applies an Otsu threshold, and normalises it to dark-on-white.
-  - Tesseract.js reads each cell in single-character mode with an A–Z whitelist.
+  - `solver.worker.ts` loads `public/dict/enable1.txt` (the ENABLE list, public domain) and builds the trie once in a Web Worker, so the UI never blocks.
+- `src/ocr/`: lazy-loaded on first use. `pipeline.ts` runs these steps on one image or a burst of frames:
+  - `detectBoard.ts` finds the 5x5 lattice of tiles anywhere in the frame, rotated or in perspective, and fits a homography (`homography.ts`) from lattice to pixels. It rejects lattices that continue past 5x5 (keyboards, calendars).
+  - `rectify.ts` samples each tile's inner 76% straight through the homography at 96x96 px: perspective-corrected, upscaled, and clear of tile edges and shadows.
+  - `glyph.ts` stretches contrast, picks a threshold for each cell (Otsu), makes the letter dark-on-white, drops edges and specks, and outputs one image for Tesseract and a 32x32 one for template matching.
+  - Each cell is read by learned templates first (`templates.ts`, nearest neighbour by correlation), then Tesseract.js (`tesseractEngine.ts`), then shape checks for letters OCR confuses (`shapes.ts`: I/L/T, E/F, U/V, O/Q/D/C and P, M/W/N, and Qu tiles).
+  - `vote.ts` combines frames by a confidence-weighted vote, flags low-confidence or disputed cells, and stops re-reading cells once 3 frames agree.
   - The Tesseract worker, LSTM cores and English model are served from `public/tesseract/`.
-- `src/camera/geometry.ts`: where the guide sits, mapping it into video pixels (object-fit: cover), and the "held still" check. `src/components/Camera.tsx` scans the preview with `detectGrid` about three times a second.
+- `src/camera/geometry.ts`: the guide, mapping between the visible part of the video and the screen (object-fit: cover, mirroring), and the "locked on" check. `src/components/Camera.tsx` scans the preview with `detectBoard` four times a second.
 - `src/board.ts`: board-editing helpers for typing and pasting.
 - `src/components/`: `Grid`, `WordList`, `Upload`, `Camera`.
 
+## OCR accuracy
+
+`src/ocr/accuracy.test.ts` runs the real Tesseract engine on six rendered boards (`src/ocr/__fixtures__/boards/`, made by `node scripts/make-board-fixtures.mjs`; six fonts, heavy on confusable letters, one Qu tile), as screenshots and as simulated camera shots (`__fixtures__/synth.ts`: off-centre, rotated, perspective, blur, noise, uneven light, glare). It compares the previous pipeline with the current one:
+
+| 150 tiles each | before | after, 1 frame | after, 6 frames |
+| --- | --- | --- | --- |
+| Screenshots | 96.0% | 100% | n/a |
+| Laptop webcam | 54.7% | 99.3% | 100% |
+| Phone camera | 4.0% | 99.3% | 100% |
+| Hard (far, steep angle, blur, glare; not tuned on) | 3.3% | 82.0% | 93.3%, every error flagged |
+
+These are rendered fonts and simulated cameras, not photos of the real game, so expect lower numbers in practice; the flags and learning are there for the difference. To add a real photo, put it in the fixtures folder and its 25 letters in `boards.json`.
+
 ## Limits
 
-- **OCR expects a normal phone screenshot:** light tiles on a darker background with gaps between tiles, not rotated or photographed at an angle. If the grid isn't found, the app falls back to a centred crop, and you fix letters by hand.
-- **Single letters only:** no "Qu" tiles.
+- **Light tiles on a darker background:** the detector looks for a grid of light, roughly square tiles with gaps between them.
+- **Board roughly upright:** tilts up to about 20° and moderate perspective are fine (tested to 14°); a board on its side is not.
+- **"Qu" tiles** are recognised by OCR; typing into a tile always gives a single letter.

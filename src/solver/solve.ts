@@ -29,13 +29,24 @@ function neighborTable(size: number): number[][] {
   return table
 }
 
-/** Letter code 0..25 for a tile, or -1 if the tile is blocked (empty / non-letter). */
-function tileCode(entry: string | null | undefined): number {
-  if (typeof entry !== 'string') return -1
+/**
+ * Letter codes 0..25 a tile spells (one letter, or Q+U for a "Qu" tile), or null if
+ * the tile is blocked (empty / non-letter).
+ */
+function tileCodes(entry: string | null | undefined): number[] | null {
+  if (typeof entry !== 'string') return null
   const t = entry.trim().toLowerCase()
-  if (t.length !== 1) return -1
+  if (t === 'qu') return [16, 20]
+  if (t.length !== 1) return null
   const code = t.charCodeAt(0) - 97
-  return code >= 0 && code <= 25 ? code : -1
+  return code >= 0 && code <= 25 ? [code] : null
+}
+
+/** Follow a tile's letters down the trie. */
+function step(node: TrieNode, codes: number[]): TrieNode | undefined {
+  let n: TrieNode | undefined = node
+  for (let k = 0; k < codes.length && n; k++) n = n.children === null ? undefined : n.children[codes[k]]
+  return n
 }
 
 export function compareFound(a: FoundWord, b: FoundWord): number {
@@ -51,8 +62,8 @@ export function solve(
   const minLength = Math.max(1, opts.minLength ?? 3)
   const size = opts.size ?? 5
   const n = size * size
-  const codes = new Int8Array(n)
-  for (let i = 0; i < n; i++) codes[i] = tileCode(board[i])
+  const codes = Array.from({ length: n }, (_, i) => tileCodes(board[i]))
+  const spelled = codes.map((c) => (c ? String.fromCharCode(...c.map((x) => 65 + x)) : ''))
   const neighbors = neighborTable(size)
 
   const used = new Uint8Array(n)
@@ -63,37 +74,33 @@ export function solve(
   const dfs = (tile: number, node: TrieNode, depth: number): void => {
     used[tile] = 1
     path[depth] = tile
-    letters[depth] = String.fromCharCode(65 + codes[tile])
+    letters[depth] = spelled[tile]
     const len = depth + 1
-    if (node.end && len >= minLength) {
+    if (node.end) {
       const word = letters.slice(0, len).join('')
-      if (!found.has(word)) {
+      if (word.length >= minLength && !found.has(word)) {
         found.set(word, { word, path: Array.from(path.subarray(0, len)), score: scoreWord(word) })
       }
     }
-    const kids = node.children
-    if (kids !== null) {
+    if (node.children !== null) {
       const nb = neighbors[tile]
       for (let k = 0; k < nb.length; k++) {
         const next = nb[k]
         if (used[next]) continue
-        const code = codes[next]
-        if (code < 0) continue
-        const child = kids[code]
+        const c = codes[next]
+        if (c === null) continue
+        const child = step(node, c)
         if (child !== undefined) dfs(next, child, len)
       }
     }
     used[tile] = 0
   }
 
-  const rootKids = trie.root.children
-  if (rootKids !== null) {
-    for (let i = 0; i < n; i++) {
-      const code = codes[i]
-      if (code < 0) continue
-      const child = rootKids[code]
-      if (child !== undefined) dfs(i, child, 0)
-    }
+  for (let i = 0; i < n; i++) {
+    const c = codes[i]
+    if (c === null) continue
+    const child = step(trie.root, c)
+    if (child !== undefined) dfs(i, child, 0)
   }
 
   return Array.from(found.values()).sort(compareFound)

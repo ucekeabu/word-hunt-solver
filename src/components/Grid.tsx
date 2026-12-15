@@ -1,16 +1,23 @@
 import { useRef } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
-import { lettersOf, typedLetter } from '../board'
+import { lettersOf, showTile, typedLetter } from '../board'
 
 export const SIZE = 5
 const CELLS = SIZE * SIZE
+
+/** Why a tile should be checked: an unsure read, or frames that disagreed. */
+export interface TileReview {
+  flag: 'low' | 'disagree'
+  /** The most likely other letter, shown as a hint. */
+  alt: string | null
+}
 
 interface GridProps {
   letters: string[]
   /** Tile indices of the selected word, in spelling order. */
   path: number[]
-  /** Tiles to flag for review (e.g. low OCR confidence). */
-  uncertain?: boolean[]
+  /** Tiles to flag for review after OCR. */
+  review?: (TileReview | null)[]
   onChange: (index: number, letter: string) => void
   /** Several letters at once (pasted into a tile), written from `start` onwards. */
   onFill: (start: number, letters: string[]) => void
@@ -21,7 +28,7 @@ function center(index: number): [number, number] {
   return [(index % SIZE) + 0.5, Math.floor(index / SIZE) + 0.5]
 }
 
-export function Grid({ letters, path, uncertain, onChange, onFill }: GridProps) {
+export function Grid({ letters, path, review, onChange, onFill }: GridProps) {
   const inputs = useRef<(HTMLInputElement | null)[]>([])
 
   const focusTile = (i: number) => {
@@ -80,11 +87,13 @@ export function Grid({ letters, path, uncertain, onChange, onFill }: GridProps) 
     <div className="grid" role="group" aria-label="Letter grid">
       {letters.map((letter, i) => {
         const n = order.get(i)
+        const check = review?.[i] ?? null
         const cls = [
           'tile',
           n !== undefined && 'lit',
           n === 0 && 'start',
-          uncertain?.[i] && 'uncertain',
+          check && `check-${check.flag}`,
+          letter === 'QU' && 'qu',
         ]
           .filter(Boolean)
           .join(' ')
@@ -104,7 +113,7 @@ export function Grid({ letters, path, uncertain, onChange, onFill }: GridProps) 
                 inputs.current[i] = el
               }}
               className={cls}
-              value={letter}
+              value={showTile(letter)}
               onChange={handleChange(i)}
               onKeyDown={handleKeyDown(i)}
               onPaste={handlePaste(i)}
@@ -115,8 +124,15 @@ export function Grid({ letters, path, uncertain, onChange, onFill }: GridProps) 
               autoCorrect="off"
               spellCheck={false}
               enterKeyHint="next"
-              aria-label={`Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}`}
+              aria-label={`Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}${
+                check ? `, check this tile${check.alt ? `, maybe ${showTile(check.alt)}` : ''}` : ''
+              }`}
             />
+            {check?.alt && (
+              <span className="alt-hint" aria-hidden="true">
+                {showTile(check.alt)}?
+              </span>
+            )}
           </div>
         )
       })}

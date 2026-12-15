@@ -14,6 +14,7 @@
   --start-edge: #4fa774;
   --line: #1d5c51;
   --warn: #f08a6c;
+  --disagree: #b99cff;
 
   font-family: ui-rounded, 'SF Pro Rounded', 'Arial Rounded MT Bold', 'Nunito', 'Varela Round',
     system-ui, sans-serif;
@@ -196,8 +197,10 @@ h1 {
   box-shadow: 0 4px 0 var(--tile-edge), 0 0 0 3px var(--start);
 }
 
-.tile.uncertain {
-  box-shadow: 0 4px 0 var(--tile-edge), 0 0 0 3px var(--warn);
+.tile.check-low,
+.tile.check-disagree {
+  background: color-mix(in srgb, var(--tile) 78%, var(--check));
+  box-shadow: 0 4px 0 var(--tile-edge), 0 0 0 3px var(--check);
 }
 
 /* Lit tiles: the input turns see-through and a glow layer behind it animates in. */
@@ -392,7 +395,53 @@ h1 {
   }
 }
 
-/* Camera */
+/* Tiles to check after OCR: orange = unsure read, purple = frames disagreed. */
+.tile.check-low {
+  --check: var(--warn);
+}
+
+.tile.check-disagree {
+  --check: var(--disagree);
+}
+
+.tile.qu {
+  font-size: clamp(1.2rem, 6.5vw, 1.9rem);
+  text-transform: none;
+}
+
+.alt-hint {
+  position: absolute;
+  z-index: 2;
+  top: 2px;
+  right: 2px;
+  min-width: 1.5em;
+  padding: 1px 4px;
+  border-radius: 8px;
+  background: var(--bg-bottom);
+  color: var(--text);
+  font-size: 0.7rem;
+  line-height: 1.3;
+  text-align: center;
+  pointer-events: none;
+}
+
+.learned {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Camera: the preview fills the screen; the guide is a faint hint; the outline follows the board. */
 .camera {
   position: fixed;
   inset: 0;
@@ -408,38 +457,40 @@ h1 {
 }
 
 .camera-video {
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover; /* src/camera/geometry.ts boxToVideo assumes this */
-  display: block;
+  object-fit: cover; /* src/camera/geometry.ts assumes cover */
+}
+
+.camera-video.mirrored {
+  transform: scaleX(-1);
 }
 
 .camera-guide {
   position: absolute;
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  grid-template-rows: repeat(5, 1fr);
-  gap: 4%;
-  padding: 1%;
-  border-radius: 18px;
-  /* Dim everything outside the guide. */
-  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
-  outline: 3px solid rgba(255, 255, 255, 0.85);
-  transition: outline-color 0.2s;
+  border: 2px dashed rgba(255, 255, 255, 0.3);
+  border-radius: 22px;
+  pointer-events: none;
 }
 
-.camera-guide span {
-  border: 2px solid rgba(255, 255, 255, 0.45);
-  border-radius: 18%;
-  transition: border-color 0.2s;
+.camera-outline {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
-.camera-guide.found {
-  outline-color: var(--start);
+.camera-outline polygon {
+  fill: rgba(246, 200, 95, 0.12);
+  stroke: var(--lit);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  transition: stroke 0.15s, fill 0.15s;
 }
 
-.camera-guide.found span {
-  border-color: rgba(127, 209, 160, 0.8);
+.camera-outline polygon.locked {
+  fill: rgba(127, 209, 160, 0.18);
+  stroke: var(--start);
 }
 
 .camera-top {
@@ -448,11 +499,12 @@ h1 {
   left: 0;
   right: 0;
   display: flex;
+  justify-content: space-between;
   padding: max(12px, env(safe-area-inset-top)) 16px 0;
 }
 
-.camera-close {
-  background: rgba(0, 0, 0, 0.45);
+.camera-chip {
+  background: rgba(0, 0, 0, 0.5);
 }
 
 .camera-bottom {
@@ -463,27 +515,26 @@ h1 {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding: 0 20px max(20px, env(safe-area-inset-bottom));
 }
 
 .camera-hint {
   margin: 0;
+  max-width: 34em;
   padding: 6px 12px;
   border-radius: 12px;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(0, 0, 0, 0.55);
   text-align: center;
   font-size: 0.95rem;
 }
 
 .camera-shutter {
-  display: grid;
-  place-items: center;
   min-width: 160px;
-  height: 64px;
+  height: 60px;
   padding: 0 28px;
   border: 4px solid rgba(255, 255, 255, 0.9);
-  border-radius: 32px;
+  border-radius: 30px;
   background: var(--tile);
   color: var(--tile-text);
   font-size: 1.1rem;
@@ -496,6 +547,6 @@ h1 {
 }
 
 .camera-shutter:disabled {
-  opacity: 0.5;
+  opacity: 0.6;
   cursor: progress;
 }

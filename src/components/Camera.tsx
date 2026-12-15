@@ -1,25 +1,28 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { boxToVideo, expandClamped, guideRect, isSteady, normalise } from '../camera/geometry'
-import type { Rect, Sample } from '../camera/geometry'
-import { detectGrid } from '../ocr/detectGrid'
-import type { GridSquare } from '../ocr/detectGrid'
+import { boxToVideo, guideRect, quadSteady, videoToBox, visibleRegion } from '../camera/geometry'
+import type { Rect } from '../camera/geometry'
+import { boardFromSquare, detectBoard } from '../ocr/detectBoard'
+import type { Board } from '../ocr/detectBoard'
+import type { Point } from '../ocr/homography'
 
 interface CameraProps {
-  /** A frame cropped around the guide, and the guide's square inside that crop. */
-  onCapture: (image: Blob, guide: GridSquare) => void
+  /**
+   * A burst of frames of the board (un-mirrored, the visible part of the video), and
+   * the guide as a board in those frames' coordinates, to read if no board is found.
+   */
+  onCapture: (frames: ImageData[], fallback: Board) => void
   onClose: () => void
 }
 
-/** How often the live preview is checked for a grid, and the size it is checked at. */
-const SCAN_MS = 320
-const SCAN_MAX_DIM = 400
-/** Extra frame kept around the guide, so a board slightly outside it is still found. */
-const MARGIN = 0.12
+/** How often the preview is scanned for the board, and at what size. */
+const SCAN_MS = 250
+const SCAN_MAX_DIM = 480
+/** Frames read per capture, how far apart, and their maximum size. */
+const BURST = 6
+const BURST_GAP_MS = 150
+const FRAME_MAX_DIM = 1280
 
-type Status =
-  | { kind: 'starting' }
-  | { kind: 'live'; found: boolean }
-  | { kind: 'error'; message: string }
+type Phase = 'starting' | 'live' | 'reading' | 'error'
 
 function errorMessage(err: unknown): string {
   const name = err instanceof DOMException ? err.name : ''
@@ -30,26 +33,42 @@ function errorMessage(err: unknown): string {
   return "Couldn't start the camera."
 }
 
-function drawRegion(video: HTMLVideoElement, r: Rect, maxDim: number): HTMLCanvasElement {
-  const scale = Math.min(1, maxDim / Math.max(r.w, r.h))
+/** The visible part of the current video frame, scaled so its longest side is at most maxDim. */
+function grab(video: HTMLVideoElement, region: Rect, maxDim: number): { image: ImageData; scale: number } {
+  const scale = Math.min(1, maxDim / Math.max(region.w, region.h))
   const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(r.w * scale))
-  canvas.height = Math.max(1, Math.round(r.h * scale))
+  canvas.width = Math.max(1, Math.round(region.w * scale))
+  canvas.height = Math.max(1, Math.round(region.h * scale))
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('Canvas 2D context is not available')
-  ctx.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, canvas.width, canvas.height)
-  return canvas
+  ctx.drawImage(video, region.x, region.y, region.w, region.h, 0, 0, canvas.width, canvas.height)
+  return { image: ctx.getImageData(0, 0, canvas.width, canvas.height), scale }
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
 export function Camera({ onCapture, onClose }: CameraProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const samples = useRef<(Sample | null)[]>([])
-  const captured = useRef(false)
+  const history = useRef<(Point[] | null)[]>([])
+  const phaseRef = useRef<Phase>('starting')
+  const alive = useRef(true)
+  const [phase, setPhaseState] = useState<Phase>('starting')
+  const [error, setError] = useState('')
+  const [mirrored, setMirrored] = useState(false)
   const [box, setBox] = useState({ w: 0, h: 0 })
-  const [status, setStatus] = useState<Status>({ kind: 'starting' })
+  const [outline, setOutline] = useState<{ points: Point[]; locked: boolean } | null>(null)
+  const [shots, setShots] = useState(0)
+  const [fullscreen, setFullscreen] = useState(false)
+  const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled
 
-  // Track the viewport size: the guide, and the crop it maps to, follow it.
+  const setPhase = (p: Phase) => {
+    phaseRef.current = p
+    setPhaseState(p)
+  }
+
+  // Track the view's size: the guide and the scanned region follow it.
   useLayoutEffect(() => {
     const el = boxRef.current
     if (!el) return
@@ -62,141 +81,192 @@ export function Camera({ onCapture, onClose }: CameraProps) {
 
   // Start the camera (back camera on phones, the webcam on laptops); stop it on close.
   useEffect(() => {
+    alive.current = true
     let stream: MediaStream | null = null
-    let cancelled = false
     navigator.mediaDevices
       .getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       })
       .then(async (s) => {
-        if (cancelled) return s.getTracks().forEach((t) => t.stop())
+        if (!alive.current) return s.getTracks().forEach((t) => t.stop())
         stream = s
+        // Mirror a selfie / laptop webcam so moving the phone feels natural.
+        const facing = s.getVideoTracks()[0]?.getSettings().facingMode
+        const touch = window.matchMedia('(pointer: coarse)').matches
+        setMirrored(facing === 'user' || (!facing && !touch))
         const video = videoRef.current
         if (!video) return
         video.srcObject = s
         await video.play()
-        if (!cancelled) setStatus({ kind: 'live', found: false })
+        if (alive.current) setPhase('live')
       })
       .catch((err) => {
-        if (!cancelled) setStatus({ kind: 'error', message: errorMessage(err) })
+        if (!alive.current) return
+        setError(errorMessage(err))
+        setPhase('error')
       })
     // Load the letter reader while the user lines up the board.
     import('../ocr').then((m) => m.preloadOcr()).catch(() => undefined)
     document.body.style.overflow = 'hidden'
+    const root = rootRef.current
     return () => {
-      cancelled = true
+      alive.current = false
       stream?.getTracks().forEach((t) => t.stop())
       document.body.style.overflow = ''
+      if (root && document.fullscreenElement === root) document.exitFullscreen().catch(() => undefined)
     }
   }, [])
 
-  const guide = guideRect(box.w, box.h)
+  useEffect(() => {
+    const onChange = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
 
-  /** The guide in video pixels, plus a margin, and the guide's square inside that crop. */
-  const regions = useCallback(() => {
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined)
+    else rootRef.current?.requestFullscreen().catch(() => undefined)
+  }
+
+  /** The visible region of the video, or null before the video has a size. */
+  const region = useCallback((): { video: HTMLVideoElement; rect: Rect } | null => {
     const video = videoRef.current
-    if (!video || !video.videoWidth || !box.w) return null
-    const g = guideRect(box.w, box.h)
-    const inVideo = boxToVideo(g, box.w, box.h, video.videoWidth, video.videoHeight)
-    const crop = expandClamped(inVideo, MARGIN, video.videoWidth, video.videoHeight)
-    if (crop.w < 20 || crop.h < 20) return null
-    const square: GridSquare = {
-      x: Math.round(inVideo.x - crop.x),
-      y: Math.round(inVideo.y - crop.y),
-      size: Math.round(Math.min(inVideo.w, crop.w, crop.h)),
-    }
-    return { video, crop, square }
+    if (!video || !video.videoWidth || !box.w || video.readyState < 2) return null
+    return { video, rect: visibleRegion(box.w, box.h, video.videoWidth, video.videoHeight) }
   }, [box.w, box.h])
 
-  const capture = useCallback(() => {
-    const r = regions()
-    if (!r || captured.current) return
-    captured.current = true
-    const canvas = drawRegion(r.video, r.crop, Infinity)
-    canvas.toBlob((blob) => {
-      if (blob) onCapture(blob, r.square)
-      else captured.current = false
-    }, 'image/png')
-  }, [regions, onCapture])
+  /** Grab a burst of frames and hand them over with the guide as a fallback board. */
+  const capture = useCallback(async () => {
+    const r = region()
+    if (!r || phaseRef.current !== 'live') return
+    setPhase('reading')
+    const frames: ImageData[] = []
+    let scale = 1
+    for (let k = 0; k < BURST; k++) {
+      if (!alive.current) return
+      const shot = grab(r.video, r.rect, FRAME_MAX_DIM)
+      frames.push(shot.image)
+      scale = shot.scale
+      setShots(k + 1)
+      if (k < BURST - 1) await sleep(BURST_GAP_MS)
+    }
+    if (!alive.current) return
+    const g = boxToVideo(guideRect(box.w, box.h), box.w, box.h, r.video.videoWidth, r.video.videoHeight)
+    const fallback = boardFromSquare({
+      x: (g.x - r.rect.x) * scale,
+      y: (g.y - r.rect.y) * scale,
+      size: Math.min(g.w, g.h) * scale,
+    })
+    onCapture(frames, fallback)
+  }, [region, box.w, box.h, onCapture])
 
-  // Scan the preview for a grid; capture once it has held still for a few scans.
+  // Scan the preview for the board; once it holds still, capture.
   useEffect(() => {
-    if (status.kind !== 'live') return
+    if (phase !== 'live') return
     const timer = window.setInterval(() => {
-      const r = regions()
-      if (!r || r.video.readyState < 2 || captured.current) return
-      const canvas = drawRegion(r.video, r.crop, SCAN_MAX_DIM)
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      const found = detectGrid({ width: canvas.width, height: canvas.height, data })
-      const sample = found && normalise(found, canvas.width, canvas.height)
-      samples.current = [...samples.current.slice(-5), sample]
-      setStatus((s) => (s.kind === 'live' && s.found !== !!sample ? { kind: 'live', found: !!sample } : s))
-      if (isSteady(samples.current)) capture()
+      const r = region()
+      if (!r || phaseRef.current !== 'live') return
+      const { image, scale } = grab(r.video, r.rect, SCAN_MAX_DIM)
+      const found = detectBoard(image)
+      history.current = [...history.current.slice(-5), found ? found.corners : null]
+      if (!found) {
+        setOutline(null)
+        return
+      }
+      const locked = quadSteady(history.current, image.width, image.height)
+      const points = found.corners.map((c) =>
+        videoToBox(
+          { x: r.rect.x + c.x / scale, y: r.rect.y + c.y / scale },
+          box.w,
+          box.h,
+          r.video.videoWidth,
+          r.video.videoHeight,
+          mirrored,
+        ),
+      )
+      setOutline({ points, locked })
+      if (locked) void capture()
     }, SCAN_MS)
     return () => window.clearInterval(timer)
-  }, [status.kind, regions, capture])
+  }, [phase, region, capture, box.w, box.h, mirrored])
 
   // Escape closes; Space or Enter captures.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
-      else if ((e.key === ' ' || e.key === 'Enter') && status.kind === 'live') {
+      else if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()
-        capture()
+        void capture()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, capture, status.kind])
+  }, [onClose, capture])
 
-  const found = status.kind === 'live' && status.found
+  const guide = guideRect(box.w, box.h)
+  const locked = phase === 'reading' || !!outline?.locked
   const hint =
-    status.kind === 'starting'
+    phase === 'starting'
       ? 'Starting camera…'
-      : status.kind === 'error'
-        ? status.message
-        : found
-          ? 'Board found. Hold steady…'
-          : 'Fit the board inside the grid'
+      : phase === 'error'
+        ? error
+        : phase === 'reading'
+          ? `Hold still… ${shots} of ${BURST}`
+          : outline
+            ? 'Board found. Hold steady…'
+            : 'Point the camera at the board. It can be anywhere in view.'
 
   return (
-    <div className="camera" role="dialog" aria-modal="true" aria-label="Camera">
+    <div className="camera" ref={rootRef} role="dialog" aria-modal="true" aria-label="Camera">
       <div className="camera-view" ref={boxRef}>
-        <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
-        {status.kind !== 'error' && box.w > 0 && (
+        <video
+          ref={videoRef}
+          className={mirrored ? 'camera-video mirrored' : 'camera-video'}
+          playsInline
+          muted
+          autoPlay
+        />
+        {phase !== 'error' && box.w > 0 && (
           <div
-            className={found ? 'camera-guide found' : 'camera-guide'}
+            className="camera-guide"
             style={{ left: guide.x, top: guide.y, width: guide.w, height: guide.h }}
             aria-hidden="true"
-          >
-            {Array.from({ length: 25 }, (_, i) => (
-              <span key={i} />
-            ))}
-          </div>
+          />
+        )}
+        {outline && phase !== 'error' && (
+          <svg className="camera-outline" width={box.w} height={box.h} aria-hidden="true">
+            <polygon
+              className={locked ? 'locked' : undefined}
+              points={outline.points.map((p) => `${p.x},${p.y}`).join(' ')}
+            />
+          </svg>
         )}
       </div>
 
       <div className="camera-top">
-        <button type="button" className="button ghost camera-close" onClick={onClose}>
+        <button type="button" className="button ghost camera-chip" onClick={onClose}>
           Close
         </button>
+        {canFullscreen && (
+          <button type="button" className="button ghost camera-chip" onClick={toggleFullscreen}>
+            {fullscreen ? 'Exit full screen' : 'Full screen'}
+          </button>
+        )}
       </div>
 
       <div className="camera-bottom">
         <p className="camera-hint" role="status">
           {hint}
         </p>
-        {status.kind !== 'error' && (
+        {phase !== 'error' && (
           <button
             type="button"
             className="camera-shutter"
-            onClick={capture}
-            disabled={status.kind !== 'live'}
-            aria-label="Capture"
+            onClick={() => void capture()}
+            disabled={phase !== 'live'}
           >
-            <span>Capture</span>
+            {phase === 'reading' ? 'Capturing…' : 'Capture'}
           </button>
         )}
       </div>

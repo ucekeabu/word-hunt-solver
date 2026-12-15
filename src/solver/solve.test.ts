@@ -129,6 +129,16 @@ describe('solve on small hand-built boards', () => {
     expect(solve(b2, t2, { size: 3 }).map((w) => w.word)).toEqual(['ABC', 'DEF', 'FED'])
   })
 
+  it('reads a "Qu" tile as two letters', () => {
+    // Qu I
+    // T  E   -> QUIT, QUITE (Qu counts as 2 letters toward length and score)
+    const t = buildTrie(['quit', 'quite', 'qit', 'tie'])
+    const words = solve(['QU', 'I', 'T', 'E'], t, { size: 2 })
+    expect(words.map((w) => w.word)).toEqual(['QUITE', 'QUIT', 'TIE'])
+    expect(words[0].path).toEqual([0, 1, 2, 3])
+    expect(words[0].score).toBe(800)
+  })
+
   it('keeps one path per word even when several exist', () => {
     // A A
     // B A   -> "aba" traceable many ways

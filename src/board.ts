@@ -1,5 +1,8 @@
 /** Pure helpers for editing the 25-letter board (row-major, '' = empty). */
 
+/** "QU" tiles are shown as "Qu". */
+export const showTile = (letter: string) => (letter === 'QU' ? 'Qu' : letter)
+
 export const lettersOf = (text: string): string[] => text.toUpperCase().replace(/[^A-Z]/g, '').split('')
 
 /** Write `chars` into consecutive tiles starting at `start`; extra chars are dropped. */
