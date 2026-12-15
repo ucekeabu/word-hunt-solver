@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { backspace, fillFrom, typeLetter } from './board'
+import { cameraSupported } from './camera/support'
+import { Camera } from './components/Camera'
 import { Grid, SIZE } from './components/Grid'
 import { Upload } from './components/Upload'
 import { WordList } from './components/WordList'
@@ -6,6 +9,7 @@ import { createSolver } from './solver/client'
 import type { SolverClient } from './solver/client'
 import { summarize } from './solver/solve'
 import type { FoundWord } from './solver/solve'
+import type { GridSquare } from './ocr/detectGrid'
 
 const CELLS = SIZE * SIZE
 const empty = () => Array<string>(CELLS).fill('')
@@ -34,6 +38,7 @@ export default function App() {
   const [dict, setDict] = useState<DictState>('loading')
   const [ocr, setOcr] = useState<{ progress: number; stage: string } | null>(null)
   const [message, setMessage] = useState('')
+  const [camera, setCamera] = useState(false)
   const solveId = useRef(0)
   const ocrAbort = useRef<AbortController | null>(null)
   const words = result && result.board === letters.join('') ? result.words : null
@@ -82,13 +87,46 @@ export default function App() {
     setUncertain((prev) => prev.map((u, i) => (i === index ? false : u)))
   }, [])
 
+  /** Replace the board, clearing OCR flags on every tile that changed. */
+  const applyBoard = useCallback(
+    (next: string[]) => {
+      setUncertain((flags) => flags.map((u, i) => u && next[i] === letters[i]))
+      setLetters(next)
+    },
+    [letters],
+  )
+
+  const fill = useCallback(
+    (start: number, chars: string[]) => applyBoard(fillFrom(letters, start, chars)),
+    [letters, applyBoard],
+  )
+
+  // Type anywhere (no tile focused): letters go into the next empty tile, in reading
+  // order, and the board solves itself at 25. Backspace removes the last letter.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target
+      if (camera || e.metaKey || e.ctrlKey || e.altKey) return
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
+      if (/^[a-z]$/i.test(e.key)) {
+        e.preventDefault()
+        applyBoard(typeLetter(letters, e.key.toUpperCase()))
+      } else if (e.key === 'Backspace') {
+        e.preventDefault()
+        applyBoard(backspace(letters))
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [letters, camera, applyBoard])
+
   const setAll = (text: string) => {
     const chars = text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CELLS).split('')
     setLetters([...chars, ...empty()].slice(0, CELLS))
     setUncertain([])
   }
 
-  const onImage = useCallback(async (image: Blob) => {
+  const onImage = useCallback(async (image: Blob, fallback?: GridSquare) => {
     ocrAbort.current?.abort()
     const abort = new AbortController()
     ocrAbort.current = abort
@@ -98,6 +136,7 @@ export default function App() {
       const { recognizeBoard } = await import('./ocr')
       const result = await recognizeBoard(image, {
         signal: abort.signal,
+        fallback,
         onProgress: (progress, stage) => setOcr({ progress, stage }),
       })
       if (abort.signal.aborted) return
@@ -106,19 +145,32 @@ export default function App() {
       setUncertain(flags)
       const unsure = flags.filter(Boolean).length
       if (!result.grid) {
-        setMessage("Couldn't find the grid clearly. Check the letters below.")
+        setMessage(
+          fallback
+            ? 'Read the letters inside the guide. Check them below.'
+            : "Couldn't find the grid clearly. Check the letters below.",
+        )
       } else if (unsure) {
         setMessage(`Check the ${unsure} highlighted tile${unsure > 1 ? 's' : ''}, then tap to fix.`)
       }
     } catch (err) {
       if (!abort.signal.aborted) {
         console.error(err)
-        setMessage("Couldn't read that image. Try another screenshot or type the letters.")
+        setMessage("Couldn't read that image. Try again, or type the letters.")
       }
     } finally {
       if (ocrAbort.current === abort) setOcr(null)
     }
   }, [])
+
+  const closeCamera = useCallback(() => setCamera(false), [])
+  const onCapture = useCallback(
+    (image: Blob, guide: GridSquare) => {
+      setCamera(false)
+      onImage(image, guide)
+    },
+    [onImage],
+  )
 
   const summary = useMemo(() => (words ? summarize(words) : null), [words])
   const path = words?.[selected]?.path ?? []
@@ -133,10 +185,11 @@ export default function App() {
           busy={ocr !== null}
           progress={ocr?.progress ?? 0}
           stage={ocr?.stage ?? ''}
+          onCamera={cameraSupported() ? () => setCamera(true) : undefined}
         />
       </header>
 
-      <Grid letters={letters} path={path} uncertain={uncertain} onChange={setLetter} />
+      <Grid letters={letters} path={path} uncertain={uncertain} onChange={setLetter} onFill={fill} />
 
       <div className="type-row">
         <input
@@ -175,11 +228,14 @@ export default function App() {
             {dict === 'loading'
               ? 'Loading dictionary…'
               : filled === 0
-                ? 'Upload or paste a screenshot, or type the letters.'
+                ? 'Use the camera, upload or paste a screenshot, or just type the letters.'
                 : `${CELLS - filled} more letter${CELLS - filled === 1 ? '' : 's'} to go.`}
           </p>
         )}
       </section>
+      {camera && (
+        <Camera onClose={closeCamera} onCapture={onCapture} />
+      )}
     </main>
   )
 }

@@ -19,6 +19,8 @@ export interface OcrResult {
 export interface RecognizeOptions {
   onProgress?: (fraction: number, stage: string) => void;
   signal?: AbortSignal;
+  /** Square to read if no grid is detected (e.g. the camera guide). Defaults to a phone-screenshot guess. */
+  fallback?: GridSquare;
 }
 
 const GRID_N = 5;
@@ -75,6 +77,11 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn, fn);
   queue = run.catch(() => undefined);
   return run;
+}
+
+/** Start loading the OCR engine early (e.g. while the camera is open) so reading starts sooner. */
+export function preloadOcr(): void {
+  getWorker().catch(() => undefined);
 }
 
 export async function disposeOcr(): Promise<void> {
@@ -157,7 +164,7 @@ export function pickLetter(text: string): string {
 // ---------------------------------------------------------------------------
 
 export async function recognizeBoard(image: Blob, opts: RecognizeOptions = {}): Promise<OcrResult> {
-  const { onProgress, signal } = opts;
+  const { onProgress, signal, fallback } = opts;
   const report = (fraction: number, stage: string) => {
     onProgress?.(Math.max(0, Math.min(1, fraction)), stage);
   };
@@ -193,7 +200,7 @@ export async function recognizeBoard(image: Blob, opts: RecognizeOptions = {}): 
   } finally {
     bitmap.close();
   }
-  const square = grid ?? fallbackGrid(width, height);
+  const square = grid ?? fallback ?? fallbackGrid(width, height);
 
   // --- Worker --------------------------------------------------------------
   throwIfAborted(signal);

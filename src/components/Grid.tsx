@@ -1,5 +1,6 @@
 import { useRef } from 'react'
-import type { ChangeEvent, KeyboardEvent } from 'react'
+import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
+import { lettersOf, typedLetter } from '../board'
 
 export const SIZE = 5
 const CELLS = SIZE * SIZE
@@ -11,6 +12,8 @@ interface GridProps {
   /** Tiles to flag for review (e.g. low OCR confidence). */
   uncertain?: boolean[]
   onChange: (index: number, letter: string) => void
+  /** Several letters at once (pasted into a tile), written from `start` onwards. */
+  onFill: (start: number, letters: string[]) => void
 }
 
 /** Center of a tile in the SVG overlay's 0..SIZE coordinate space. */
@@ -18,7 +21,7 @@ function center(index: number): [number, number] {
   return [(index % SIZE) + 0.5, Math.floor(index / SIZE) + 0.5]
 }
 
-export function Grid({ letters, path, uncertain, onChange }: GridProps) {
+export function Grid({ letters, path, uncertain, onChange, onFill }: GridProps) {
   const inputs = useRef<(HTMLInputElement | null)[]>([])
 
   const focusTile = (i: number) => {
@@ -28,11 +31,23 @@ export function Grid({ letters, path, uncertain, onChange }: GridProps) {
   }
 
   const handleChange = (i: number) => (e: ChangeEvent<HTMLInputElement>) => {
-    const ch = e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(-1)
+    const inserted = (e.nativeEvent as InputEvent).data
+    const ch = typedLetter(e.target.value, letters[i], inserted)
     if (!ch) return
     onChange(i, ch)
     if (i < CELLS - 1) focusTile(i + 1)
     else e.target.blur()
+  }
+
+  // Pasting a run of letters into a tile fills forward from it.
+  const handlePaste = (i: number) => (e: ClipboardEvent<HTMLInputElement>) => {
+    const chars = lettersOf(e.clipboardData.getData('text')).slice(0, CELLS - i)
+    if (chars.length < 2) return
+    e.preventDefault()
+    onFill(i, chars)
+    const next = i + chars.length
+    if (next < CELLS) focusTile(next)
+    else e.currentTarget.blur()
   }
 
   const handleKeyDown = (i: number) => (e: KeyboardEvent<HTMLInputElement>) => {
@@ -92,6 +107,7 @@ export function Grid({ letters, path, uncertain, onChange }: GridProps) {
               value={letter}
               onChange={handleChange(i)}
               onKeyDown={handleKeyDown(i)}
+              onPaste={handlePaste(i)}
               onFocus={(e) => e.target.select()}
               inputMode="text"
               autoCapitalize="characters"

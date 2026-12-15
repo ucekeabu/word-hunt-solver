@@ -23,7 +23,8 @@ npm run lint
 ## Using it
 
 - **Screenshot:** tap "Upload screenshot", drop an image on the page, or paste with Ctrl/Cmd+V. The letters are read into the grid. Tiles outlined in orange are low-confidence reads, so check them.
-- **Fix or enter letters:** tap a tile and type; focus moves to the next tile. Backspace and arrow keys work inside the grid. You can also type all 25 letters, row by row, into the text box.
+- **Camera:** tap "Camera" and fit the board inside the 5x5 guide. It captures by itself once the board has held still for about a second, or tap "Capture". The frame is read like a screenshot; if the grid isn't found, the letters inside the guide are read. Uses the back camera on phones and the webcam on laptops (needs https or localhost).
+- **Fix or enter letters:** tap a tile and type; focus moves to the next tile. Backspace and arrow keys work inside the grid. With no tile selected, just type: letters fill the next empty tile left-to-right, top-to-bottom (typing on a full board starts a new one). Pasting a run of letters into a tile fills forward from it. You can also type all 25 letters, row by row, into the text box.
 - **Results:** the board solves itself as soon as all 25 tiles are filled. Words are sorted by points, then A–Z. Click a word, or use ↑/↓ (Home/End), to light up its path. The start tile is green.
 - **Share a board:** `?board=SERSPATGCLNIEATDORESPLSTE` prefills the grid.
 
@@ -39,7 +40,9 @@ npm run lint
   - `preprocess.ts` crops each cell to grayscale, applies an Otsu threshold, and normalises it to dark-on-white.
   - Tesseract.js reads each cell in single-character mode with an A–Z whitelist.
   - The Tesseract worker, LSTM cores and English model are served from `public/tesseract/`.
-- `src/components/`: `Grid`, `WordList`, `Upload`.
+- `src/camera/geometry.ts`: where the guide sits, mapping it into video pixels (object-fit: cover), and the "held still" check. `src/components/Camera.tsx` scans the preview with `detectGrid` about three times a second.
+- `src/board.ts`: board-editing helpers for typing and pasting.
+- `src/components/`: `Grid`, `WordList`, `Upload`, `Camera`.
 
 ## Limits
 

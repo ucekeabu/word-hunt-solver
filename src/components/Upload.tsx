@@ -6,11 +6,13 @@ interface UploadProps {
   busy: boolean
   progress: number
   stage: string
+  /** Shown as a "Camera" button when set. */
+  onCamera?: () => void
 }
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function Upload({ onImage, busy, progress, stage }: UploadProps) {
+export function Upload({ onImage, busy, progress, stage, onCamera }: UploadProps) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
 
@@ -53,6 +55,11 @@ export function Upload({ onImage, busy, progress, stage }: UploadProps) {
       >
         {busy ? 'Reading…' : 'Upload screenshot'}
       </button>
+      {onCamera && (
+        <button type="button" className="button primary" onClick={onCamera} disabled={busy}>
+          Camera
+        </button>
+      )}
       <span className="hint">or paste with {isMac ? '⌘' : 'Ctrl'}+V</span>
       <input
         ref={fileRef}
