@@ -2,6 +2,8 @@
 
 Finds every word on a 4x4 or 5x5 Word Hunt board, with the path for each one. It runs entirely in the browser: no backend, and no CDNs at runtime.
 
+**Live: https://ucekeabu.github.io/word-hunt-solver/** (works on phones, camera included; add it to your home screen from Safari's Share menu.)
+
 ## Run it
 
 Needs Node.js 20+.
@@ -18,6 +20,7 @@ npm test           # Vitest: solver, OCR stages, and the OCR accuracy benchmark 
 npm run build      # type-check + production build to dist/
 npm run preview    # serve the production build
 npm run lint
+npm run deploy     # test, build for /word-hunt-solver/, and publish dist/ to the gh-pages branch
 ```
 
 ## Using it
